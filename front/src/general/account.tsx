@@ -25,8 +25,9 @@ export default function AccountPage() {
         // Check if already blocked
         const blockedRes = await Axios.get(`/account/blocked/${id}`);
         setBlocked(blockedRes.data.blocked);
-      } catch (err: any) {
-        setError(err.response?.data?.error || "Failed to load user");
+      } catch (err: unknown) {
+        const responseError = err as { response?: { data?: { error?: string } } }
+        setError(responseError.response?.data?.error || "Failed to load user");
       } finally {
         setLoading(false);
       }
@@ -49,7 +50,7 @@ export default function AccountPage() {
       </div>
     );
 
-  const handleBlockToggle = async (userId: number) => {
+  const handleBlockToggle = async (userId: string) => {
     try {
       if (blocked) {
         // Unblock
@@ -59,8 +60,9 @@ export default function AccountPage() {
         await Axios.patch(`/account/block/${userId}`);
         setBlocked(true);
       }
-    } catch (err: any) {
-      console.error("Block/Unblock error:", err.response?.data?.error || err.message);
+    } catch (err: unknown) {
+      const responseError = err as { response?: { data?: { error?: string } }; message?: string }
+      console.error("Block/Unblock error:", responseError.response?.data?.error || responseError.message);
     }
   };
 

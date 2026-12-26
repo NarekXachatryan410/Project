@@ -37,8 +37,9 @@ export default function VerifyEmail() {
             navigate('/login')
         }, 2000)
       }
-    } catch (err: any) {
-      setError(err.response?.data?.error || "Invalid or expired code")
+    } catch (err: unknown) {
+      const responseError = err as { response?: { data?: { error?: string } } }
+      setError(responseError.response?.data?.error || "Invalid or expired code")
     } finally {
       setLoading(false)
     }
@@ -51,9 +52,10 @@ export default function VerifyEmail() {
       setResending(true);
       const res = await Axios.post("/resend", { email });
       alert(res.data.message);
-    } catch (err) {
+    } catch (err: unknown) {
       console.error(err);
-      alert(err.response?.data?.error || "Failed to resend code");
+      const responseError = err as { response?: { data?: { error?: string } } }
+      alert(responseError.response?.data?.error || "Failed to resend code");
     } finally {
       setResending(false);
     }
@@ -93,7 +95,7 @@ export default function VerifyEmail() {
                 {code.map((digit, i) => (
                   <motion.input
                     key={i}
-                    ref={(el) => (inputs.current[i] = el)}
+                    ref={(el) => { inputs.current[i] = el }}
                     type="text"
                     maxLength={1}
                     value={digit}
@@ -118,8 +120,11 @@ export default function VerifyEmail() {
 
               <p className="text-gray-400 text-sm mt-5">
                 Didn’t get the code?{" "}
-                <span className="text-emerald-500 cursor-pointer hover:underline" onClick={handleResend}>
-                  Resend
+                <span
+                  className={`text-emerald-500 ${resending ? "opacity-50" : "cursor-pointer hover:underline"}`}
+                  onClick={resending ? undefined : handleResend}
+                >
+                  {resending ? "Resending..." : "Resend"}
                 </span>
               </p>
             </motion.div>

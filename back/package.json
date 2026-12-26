@@ -3,7 +3,9 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "start": "node index.js",
+    "start:socket": "node socket-connection/socket-server.js",
+    "test": "node --test test/*.test.js",
     "dev": "nodemon index.js",
     "socket": "nodemon socket-connection/socket-server.js"
   },

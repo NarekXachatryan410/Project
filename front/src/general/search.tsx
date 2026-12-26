@@ -1,5 +1,5 @@
 import { motion } from "framer-motion";
-import { Search, ArrowLeft, Clock } from "lucide-react";
+import { Search, ArrowLeft } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { IUser } from "../lib/types";
 import { Axios } from "../api/api";

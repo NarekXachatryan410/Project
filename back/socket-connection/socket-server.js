@@ -1,123 +1,84 @@
-const { Server } = require("socket.io");
-const { createServer } = require("http");
-const express = require("express");
-const { connect } = require("../db/db.js"); // MongoDB connection
-const { Message, GroupMessage, Blocks } = require("../schemas/schema.js");
-const { default: mongoose } = require("mongoose");
-const { group } = require("console");
-const dotenv = require("dotenv")
-dotenv.config()
-const { ObjectId } = require("mongodb")
+require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") })
 
-connect(); // Make sure DB is connected
+const express = require("express")
+const { createServer } = require("http")
+const { Server } = require("socket.io")
+const { connect } = require("../db/db")
+const chatService = require("../services/chatService")
+const groupService = require("../services/groupService")
 
-const app = express();
-const server = createServer(app);
+const app = express()
+const server = createServer(app)
+const allowedOrigins = (process.env.SOCKET_ORIGIN || process.env.CORS_ORIGIN || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim())
 
 const io = new Server(server, {
-  cors: {
-    origin: process.env.SOCKET_ORIGIN,
-    credentials: true
-  },
-});
+  cors: { origin: allowedOrigins, credentials: true },
+})
+
+app.get("/health", (req, res) => res.status(200).send({ status: "ok" }))
 
 io.on("connection", (socket) => {
-  socket.on("join", (userId) => {
-    socket.join(userId);
-  });
-
-  socket.on("join_group", (groupId) => {
-      socket.join(groupId);
-  });
+  socket.on("join", (userId) => socket.join(userId))
+  socket.on("join_group", (groupId) => socket.join(groupId))
 
   socket.on("send_message", async (data) => {
-    const { from, to } = data
-    const blocked = await Blocks.findOne({blockedTo: from, blockedBy: to})
-    if(blocked) {
-      return io.in(from).emit("receive_message_error", { error: "this user has blocked you" })
-    }
-    
     try {
-      const message = new Message({
-        from: data.from,
-        to: data.to,
-        text: data.text,
-        createdAt: data.createdAt,
-        attachment: data.attachment || "",
-      });
-
-      await message.save();
-
-      io.in(data.from).emit("message_sent", message);
-      io.in(data.to).emit("receive_message", message);
-    } catch (err) {
-      console.error("Error sending message:", err);
+      if (!(await chatService.canSend(data.from, data.to))) {
+        io.in(data.from).emit("receive_message_error", { error: "this user has blocked you" })
+        return
+      }
+      const message = await chatService.sendMessage(data)
+      io.in(data.from).emit("message_sent", message)
+      io.in(data.to).emit("receive_message", message)
+    } catch (error) {
+      console.error("Error sending message:", error)
     }
-  });
+  })
 
   socket.on("delete_message", async (id) => {
-    try {
-      await Message.findByIdAndDelete(new mongoose.Types.ObjectId(id));
-      io.emit("message_deleted", id);
-    } catch (err) {
-      console.error("Error deleting message:", err);
-    }
-  });
+    await chatService.deleteMessage(id)
+    io.emit("message_deleted", id)
+  })
 
   socket.on("edit_message", async (data) => {
-    try {
-      const updated = await Message.findByIdAndUpdate(
-        data._id,
-        { text: data.text },
-        { new: true }
-      );
-      io.emit("message_edited", { id: data._id, text: updated.text });
-    } catch (err) {
-      console.error("Error editing message:", err);
-    }
-  });
+    const updated = await chatService.editMessage(data._id, data.text)
+    io.emit("message_edited", { id: data._id, text: updated.text })
+  })
 
   socket.on("message_read", async ({ messageIds, to }) => {
-    try {
-      await Message.updateMany(
-        { _id: { $in: messageIds } },
-        { read: true }
-      );
-      io.to(to).emit("message_read", { messageIds });
-    } catch (err) {
-      console.error("Error marking messages as read:", err);
-    }
-  });
+    await chatService.markRead(messageIds)
+    io.to(to).emit("message_read", { messageIds })
+  })
 
   socket.on("send_group_message", async (data) => {
-    try {
-      const newMessage = new GroupMessage({
-        sender: data.sender._id,
-        groupId: data.groupId,
-        text: data.text,
-        attachment: data.attachment || "",
-      });
-      await newMessage.save();
-
-      socket.to(data.groupId).emit("receive_group_message", newMessage)
-    } catch (err) {
-      console.error("Error sending group message:", err);
-    }
-  });
+    const message = await groupService.sendMessage(data)
+    socket.to(data.groupId).emit("receive_group_message", message)
+  })
 
   socket.on("delete_group_message", async (data) => {
-    await GroupMessage.findOneAndDelete({_id: new ObjectId(data.id)})
-
+    await groupService.deleteMessage(data.id)
     socket.to(data.groupId).emit("group_message_deleted", data)
   })
 
   socket.on("edit_group_message", async (data) => {
-    const found = await GroupMessage.findById(data._id)
-    found.text = data.text
-    await found.save()
-
-    socket.emit("group_message_edited", found)
+    const message = await groupService.editMessage(data._id, data.text)
+    socket.emit("group_message_edited", message)
   })
-});
+})
 
-server.listen(4010, () => console.log("🚀 Socket server running on port 4010"));
+const start = async () => {
+  await connect()
+  const port = Number(process.env.SOCKET_PORT || 4010)
+  server.listen(port, "0.0.0.0", () => console.log(`Socket server running on port ${port}`))
+}
+
+if (require.main === module) {
+  start().catch((error) => {
+    console.error("Failed to start socket server:", error)
+    process.exit(1)
+  })
+}
+
+module.exports = { app, server, io, start }

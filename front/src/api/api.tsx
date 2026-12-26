@@ -1,7 +1,7 @@
 import axios from "axios";
 
 export const Axios = axios.create({
-    baseURL: "http://localhost:4002",
+    baseURL: import.meta.env.VITE_BASE || "http://localhost:4002",
     withCredentials: true,
 })
 

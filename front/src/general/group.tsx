@@ -37,7 +37,7 @@ export default function GroupPage() {
         setCurrentUser(res.data.user);
 
         // Connect socket
-        const socket = io("http://localhost:4010", {
+        const socket = io(import.meta.env.VITE_SOCKET_URL || "http://localhost:4010", {
           withCredentials: true,
           transports: ["websocket"],
         });
@@ -232,7 +232,7 @@ export default function GroupPage() {
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                setContextMenu({ x: e.pageX, y: e.pageY, messageId: msg._id });
+                setContextMenu({ x: e.pageX, y: e.pageY, messageId: msg._id || null });
               }}
             >
               {/* Sender info */}
@@ -277,7 +277,7 @@ export default function GroupPage() {
               {/* Message meta */}
               <div className="flex items-center gap-2 mt-1 text-xs">
                 <span className="text-gray-400">
-                  {new Date(msg.createdAt).toLocaleTimeString([], {
+                  {new Date(msg.createdAt || "").toLocaleTimeString([], {
                     hour: "2-digit",
                     minute: "2-digit",
                   })}

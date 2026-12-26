@@ -25,7 +25,7 @@ export default function SettingsPage() {
       setMessage(res.data.message || "Username updated successfully");
       setUser({ ...user, login: username });
       setUsername("");
-    } catch (err) {
+    } catch (err: unknown) {
       if (err instanceof Error) setMessage(err.message);
       else setMessage("Failed to update username");
     } finally {
@@ -44,7 +44,7 @@ export default function SettingsPage() {
       setUser({ ...user, name: name ? name : user.surname, surname: surname ? surname : user.surname });
       setName("");
       setSurname("");
-    } catch (err) {
+    } catch (err: unknown) {
       if (err instanceof Error) setMessage(err.message);
       else setMessage("Failed to update name/surname");
     } finally {
@@ -69,7 +69,7 @@ export default function SettingsPage() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-    } catch (err) {
+    } catch {
       setMessage("Failed to update password");
     } finally {
       setLoading(false);

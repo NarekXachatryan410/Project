@@ -92,3 +92,18 @@ Frontend
     /lib
     /modals
     main.tsx
+
+## Docker
+
+The project includes Docker configuration for MongoDB, the REST API, the Socket.IO server, and the frontend.
+
+1. Copy `back/.env.example` to `back/.env` and configure the JWT and email values.
+2. Start the stack:
+   ```bash
+   docker compose up --build
+   ```
+3. Open `http://localhost:5173`.
+
+Frontend: `http://localhost:5173`
+REST API: `http://localhost:4002`
+Socket.IO: `http://localhost:4010`

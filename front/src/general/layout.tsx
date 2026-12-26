@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Outlet, NavLink, Navigate } from "react-router-dom";
-import { MessageCircle, Search, Settings, User, Users, LogOut } from "lucide-react";
+import { MessageCircle, Search, Settings, User, Users } from "lucide-react";
 import { motion } from "framer-motion";
 import { Axios } from "../api/api";
 import type { IUser } from "../lib/types";
@@ -20,7 +20,10 @@ export default function Layout() {
 
   useEffect(() => {
     const token = localStorage.getItem("token");
-    if (!token) return setLoading(false);
+    if (!token) {
+      setLoading(false);
+      return;
+    }
 
     Axios.get("/verify", { headers: { authorization: `Bearer ${token}` } })
       .then((res) => setUser(res.data.payload))

@@ -60,7 +60,7 @@ export default function ChatPage() {
 
   // Setup socket
   useEffect(() => {
-    socketRef.current = io("http://localhost:4010", {
+    socketRef.current = io(import.meta.env.VITE_SOCKET_URL || "http://localhost:4010", {
       transports: ["websocket"],
       withCredentials: true
     });
@@ -89,7 +89,9 @@ export default function ChatPage() {
   }, [myself]);
 
   // Scroll to bottom
-  useEffect(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), [messages]);
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
 
   // Close context menu
   useEffect(() => {

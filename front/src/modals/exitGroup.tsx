@@ -1,6 +1,12 @@
 import { motion, AnimatePresence } from "framer-motion";
 
-export default function ConfirmExitModal({ open, onCancel, onConfirm }) {
+interface ConfirmExitModalProps {
+  open: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export default function ConfirmExitModal({ open, onCancel, onConfirm }: ConfirmExitModalProps) {
   return (
     <AnimatePresence>
       {open && (

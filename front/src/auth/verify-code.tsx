@@ -18,8 +18,9 @@ export default function VerifyCodePage() {
       const res = await Axios.post("/verify-code", { code });
       localStorage.setItem("token", res.data.token);
       navigate("/password-reset");
-    } catch (err: any) {
-      setError(err.response?.data?.error || "Something went wrong");
+    } catch (err: unknown) {
+      const responseError = err as { response?: { data?: { error?: string } } }
+      setError(responseError.response?.data?.error || "Something went wrong");
     } finally {
       setLoading(false);
     }

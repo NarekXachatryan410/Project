@@ -13,7 +13,7 @@ export default function ChatsPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const navigate = useNavigate();
-  const [currentUserId, setCurrentUserId] = useState(0);
+  const [currentUserId, setCurrentUserId] = useState("");
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   // Modal state
@@ -73,7 +73,7 @@ export default function ChatsPage() {
         const otherUserId = currentUserId == c.from._id ? c.to._id : c.from._id
         return otherUserId.toString() != selectedChatId
       }));
-    } catch (err) {
+    } catch {
       alert("Failed to delete chat");
     } finally {
       setModalOpen(false);

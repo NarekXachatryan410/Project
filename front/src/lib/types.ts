@@ -18,17 +18,17 @@ export interface IGroup {
 }
 
 export interface IGroupMessage {
-    _id: string
+    _id?: string
     sender: IUser
     groupId: string
     text: string
     attachment: string | undefined
     readBy?: IUser[],
-    createdAt: string
+    createdAt?: string
 }
 
 export interface IUser {
-    _id: number
+    _id: string
     name: string
     surname: string
     login: string

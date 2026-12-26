@@ -1,0 +1,65 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    ports:
+      - "27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ./back
+    restart: unless-stopped
+    env_file:
+      - ./back/.env
+    environment:
+      DATABASE: mongodb://mongo:27017/whatsapp_clone
+      API_PORT: 4002
+      CORS_ORIGIN: http://localhost:5173
+    volumes:
+      - api_uploads:/app/uploads
+    ports:
+      - "4002:4002"
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  socket:
+    build:
+      context: ./back
+    restart: unless-stopped
+    command: ["npm", "run", "start:socket"]
+    env_file:
+      - ./back/.env
+    environment:
+      DATABASE: mongodb://mongo:27017/whatsapp_clone
+      SOCKET_PORT: 4010
+      SOCKET_ORIGIN: http://localhost:5173
+    ports:
+      - "4010:4010"
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./front
+      args:
+        VITE_BASE: http://localhost:4002
+        VITE_SOCKET_URL: http://localhost:4010
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+      - socket
+
+volumes:
+  mongo_data:
+  api_uploads:

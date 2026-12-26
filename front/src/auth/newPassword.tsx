@@ -36,8 +36,9 @@ export default function MakeNewPasswordPage() {
       } else {
         setError(res.data.error || "Something went wrong.");
       }
-    } catch (err: any) {
-      setError(err.response?.data?.error || "Server error.");
+    } catch (err: unknown) {
+      const responseError = err as { response?: { data?: { error?: string } } }
+      setError(responseError.response?.data?.error || "Server error.");
     } finally {
       setLoading(false);
     }

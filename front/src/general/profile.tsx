@@ -12,11 +12,13 @@ interface IContext {
   setUser: React.Dispatch<React.SetStateAction<IUser | null>>;
 }
 
+const defaultPicture = import.meta.env.VITE_DEFAULT_PIC || "";
+
 export default function ProfilePage() {
   const { user, setUser } = useOutletContext<IContext>();
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [preview, setPreview] = useState(user?.picture || import.meta.env.VITE_DEFAULT_PIC);
+  const [preview, setPreview] = useState(user?.picture || defaultPicture);
   const [loading, setLoading] = useState(false);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -28,6 +30,12 @@ export default function ProfilePage() {
       </div>
     );
   }
+
+  const pictureSource = preview
+    ? preview.startsWith("blob:") || preview.startsWith("http")
+      ? preview
+      : `${import.meta.env.VITE_BASE || ""}${preview}`
+    : undefined;
 
   const handleCameraClick = () => fileInputRef.current?.click();
 
@@ -59,8 +67,8 @@ export default function ProfilePage() {
     try {
       setLoading(true);
       await Axios.patch("/account/picture/delete");
-      setPreview(import.meta.env.VITE_DEFAULT_PIC);
-      setUser({ ...user, picture: import.meta.env.VITE_DEFAULT_PIC });
+      setPreview(defaultPicture);
+      setUser({ ...user, picture: defaultPicture });
     } catch (err) {
       console.error("Delete picture failed:", err);
     } finally {
@@ -104,13 +112,7 @@ export default function ProfilePage() {
         {/* Profile Picture */}
         <div className="relative w-48 h-48 flex-shrink-0">
           <motion.img
-            src={
-              preview.startsWith("blob:")
-                ? preview
-                : preview.startsWith("http")
-                ? preview
-                : import.meta.env.VITE_BASE + preview
-            }
+            src={pictureSource}
             className={`rounded-full object-cover w-48 h-48 border-4 border-[#25D366] shadow-xl ${
               loading ? "opacity-50 animate-pulse" : "transition-all duration-500 hover:scale-105"
             }`}

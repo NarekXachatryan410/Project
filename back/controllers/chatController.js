@@ -1,122 +1,38 @@
-const { default: mongoose } = require("mongoose");
-const { User, Message } = require("../schemas/schema.js");
-const { ObjectId } = require("mongodb");
+const chatService = require("../services/chatService")
+const { HttpError } = require("../services/authService")
 
-class ChatController {
-  async getChatWithUser(req, res) {
-    const { id: peerId } = req.params;
-    const { id: myId } = req.user;
-
-    const messages = await Message.find({
-      $or: [
-        { from: myId, to: peerId },
-        { from: peerId, to: myId },
-      ],
-    }).sort({ createdAt: 1 }); // oldest first
-
-    await Message.updateMany(
-      { to: peerId, from: myId, read: false },
-      { read: true }
-    );
-
-    return res.status(200).send({ messages });
-  }
-
-  async getChats(req, res) {
-    try {
-      const { id } = req.user;
-      const userId = new mongoose.Types.ObjectId(id);
-
-      const chats = await Message.aggregate([
-        {
-          $match: {
-            $or: [{ from: userId }, { to: userId }],
-          },
-        },
-        {
-          $sort: { createdAt: -1 }, // newest first
-        },
-        {
-          $group: {
-            _id: {
-              participants: {
-                $cond: {
-                  if: { $gt: ["$from", "$to"] },
-                  then: ["$from", "$to"],
-                  else: ["$to", "$from"],
-                },
-              },
-            },
-            lastMessage: { $first: "$$ROOT" },
-          },
-        },
-        {
-          $replaceWith: "$lastMessage",
-        },
-      ]);
-
-      await Message.populate(chats, [
-        { path: "from", select: "name surname login picture" },
-        { path: "to", select: "name surname login picture" },
-      ]);
-
-      return res.status(200).send({ chats, currentUserId: userId });
-    } catch (err) {
-      console.error("getChats error:", err);
-      res.status(500).send({ message: "Server error" });
-    }
-  }
-
-  async handleAttachment(req, res) {
-    const { id } = req.user;
-    await Message.findByIdAndUpdate(
-      id,
-      { attachment: req.file?.filename },
-      { new: true }
-    );
-    res.status(200).send({ message: "OK" });
-  }
-
-  async upload(req, res) {
-    return res.json({url: `/uploads/${req.file.filename}`})
-  }
-
-  async searchByText(req, res) {
-    const { text } = req.params;
-    const found = await User.find({
-      name: { $regex: new RegExp(`^${text}`, "i") },
-    }).select("-password");
-    return res.status(200).send({ users: found });
-  }
-
-  async deleteChatById(req, res) {
-    try {
-      const { id } = req.params; // the "other user" id
-      const userId = req.user.id; // current logged-in user
-
-      if (!id || !userId) {
-        return res.status(400).send({ error: "Missing chat id or user id" });
-      }
-
-      const fromUserId = new mongoose.Types.ObjectId(userId);
-      const toUserId = new mongoose.Types.ObjectId(id);
-
-      const result = await Message.deleteMany({
-        $or: [
-          { from: fromUserId, to: toUserId },
-          { from: toUserId, to: fromUserId },
-        ],
-      });
-
-      return res.status(200).send({
-        message: "Chat deleted",
-        deletedCount: result.deletedCount,
-      });
-    } catch (err) {
-      console.error("Error deleting chat:", err);
-      return res.status(500).send({ error: "Error deleting chat" });
-    }
+const handle = (handler) => async (req, res, next) => {
+  try {
+    await handler(req, res)
+  } catch (error) {
+    if (error instanceof HttpError) return res.status(error.status).send({ error: error.message })
+    next(error)
   }
 }
 
-module.exports = new ChatController();
+class ChatController {
+  getChatWithUser = handle(async (req, res) => {
+    const messages = await chatService.getConversation(req.user.id, req.params.id)
+    res.status(200).send({ messages })
+  })
+
+  getChats = handle(async (req, res) => {
+    const chats = await chatService.getChats(req.user.id)
+    res.status(200).send({ chats, currentUserId: req.user.id })
+  })
+
+  upload(req, res) {
+    res.json({ url: req.file ? `/uploads/${req.file.filename}` : "" })
+  }
+
+  searchByText = handle(async (req, res) => {
+    res.status(200).send({ users: await chatService.search(req.params.text) })
+  })
+
+  deleteChatById = handle(async (req, res) => {
+    const result = await chatService.deleteConversation(req.user.id, req.params.id)
+    res.status(200).send({ message: "Chat deleted", deletedCount: result.deletedCount })
+  })
+}
+
+module.exports = new ChatController()
