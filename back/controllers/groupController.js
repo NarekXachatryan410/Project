@@ -1,5 +1,6 @@
 const groupService = require("../services/groupService")
 const { HttpError } = require("../services/authService")
+const { broadcastMessageReaction } = require("../services/socketBroadcastService")
 
 const handle = (handler) => async (req, res, next) => {
   try {
@@ -34,6 +35,21 @@ class GroupController {
 
   exit = handle(async (req, res) => {
     res.status(200).send(await groupService.exit(req.params.id, req.user.id))
+  })
+
+  toggleReaction = handle(async (req, res) => {
+    const result = await groupService.toggleReaction(
+      req.params.messageId,
+      req.params.id,
+      req.user.id,
+      req.body?.emoji,
+    )
+    try {
+      await broadcastMessageReaction(req.params.messageId, req.user.id, req.params.id)
+    } catch (error) {
+      console.error("Reaction was saved but its realtime broadcast failed:", error)
+    }
+    res.status(200).send(result)
   })
 }
 

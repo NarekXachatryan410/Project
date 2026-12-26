@@ -17,6 +17,8 @@ Supports **secure authentication, email verification, private 1-to-1 chats, and 
 - **Two-way private chats** (1:1)  
 - **Group chats**  
 - Real-time messaging via Socket.io  
+- Encrypted voice messages
+- Emoji reactions and quoted replies
 - Online/offline status (optional)  
 
 ### 📡 Real-Time Features
@@ -119,3 +121,9 @@ On the first authenticated visit, the browser creates a non-extractable private 
 Starting the API after this update removes legacy plaintext message records and legacy `attachment-*` uploads. Back up anything you need before starting the updated API; this cleanup cannot be undone.
 
 This protects message content from other users and database-only exposure, but the server still controls public-key distribution and the browser code. It also retains conversation metadata such as participants and timestamps. Use HTTPS in production; do not treat this implementation as protection against a compromised server, compromised account, or malicious browser script.
+
+### Voice messages, reactions, and replies
+
+Voice recordings are encrypted in the browser before upload. Only encrypted bytes are stored, and voice downloads require authentication plus direct-conversation participation or current group membership. The development Compose stack uses private local storage in the API container's persistent `api_uploads` volume; local disk storage is disabled unless `NODE_ENV=development`. Configure a production storage provider before enabling voice messages in production. Uploads are limited to 5 MB and 5 minutes, and abandoned uploads are expired and cleaned up.
+
+Reactions are stored on each message and can be toggled by conversation participants or group members. Reply sender/type/duration metadata is returned by the API and Socket.IO; text snippets stay inside the end-to-end encrypted message body and are shown after client decryption. Message type, audio URL, duration, reply target, and reactions are backward-compatible Mongoose schema additions; no destructive database migration is required.

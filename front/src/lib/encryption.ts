@@ -27,12 +27,25 @@ export interface EncryptedMessageFields {
   encryptedKeys: EncryptedKeyEnvelope[];
   attachment?: string;
   attachmentIv?: string;
+  audioUrl?: string | null;
+  durationSeconds?: number | null;
+  type?: "text" | "voice";
+}
+
+export interface MessageReplyPreview {
+  id: string;
+  senderId: string;
+  senderName: string;
+  type: "text" | "voice";
+  textSnippet: string;
+  durationSeconds: number | null;
 }
 
 export interface MessageContent {
   text: string;
   attachmentName?: string;
   attachmentType?: string;
+  replyTo?: MessageReplyPreview;
 }
 
 interface StoredDeviceKey {
@@ -181,6 +194,7 @@ export async function encryptMessage(
   recipients: Array<{ userId: string; devices: EncryptionDevice[] }>,
   identity: EncryptionIdentity,
   associatedData: string,
+  replyTo?: MessageReplyPreview | null,
 ) {
   const uniqueDevices = new Map<string, { userId: string; device: EncryptionDevice }>();
   for (const recipient of recipients) {
@@ -211,6 +225,7 @@ export async function encryptMessage(
       text,
       attachmentName: file?.name,
       attachmentType: file?.type,
+      ...(replyTo ? { replyTo } : {}),
     },
     associatedData,
   );
@@ -277,9 +292,13 @@ export async function decryptAttachment(
   associatedData: string,
   contentType: string,
 ) {
-  if (!message.attachment || !message.attachmentIv) return undefined;
+  const attachmentUrl = message.attachment || message.audioUrl;
+  if (!attachmentUrl || !message.attachmentIv) return undefined;
   const baseUrl = import.meta.env.VITE_BASE || "http://localhost:4002";
-  const response = await fetch(`${baseUrl}${message.attachment}`);
+  const token = localStorage.getItem("token");
+  const response = await fetch(`${baseUrl}${attachmentUrl}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
   if (!response.ok) throw new Error("Could not download encrypted attachment");
   const encryptedFile = await response.arrayBuffer();
   const plaintext = await crypto.subtle.decrypt(

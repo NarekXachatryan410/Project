@@ -1,8 +1,8 @@
 import { useEffect, useState, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Axios } from "../api/api";
-import { Send, Image as ImageIcon, ArrowLeft, LockKeyhole } from "lucide-react";
-import type { IUser, IGroupMessage, IGroup } from "../lib/types";
+import { Send, Image as ImageIcon, ArrowLeft, LockKeyhole, Mic, X } from "lucide-react";
+import type { IUser, IGroupMessage, IGroup, IMessageReplyPreview } from "../lib/types";
 import { useParams, useNavigate } from "react-router-dom";
 import { io, type Socket } from "socket.io-client";
 import {
@@ -11,8 +11,13 @@ import {
   groupMessageContext,
   initializeEncryptionDevice,
   reencryptMessageText,
+  type MessageReplyPreview,
   type EncryptionIdentity,
 } from "../lib/encryption";
+import { useVoiceRecorder } from "../hooks/useVoiceRecorder";
+import MessageInteractions from "./MessageInteractions";
+import ReplyQuote from "./ReplyQuote";
+import { formatVoiceDuration } from "../lib/messageFormatting";
 
 export default function GroupPage() {
   const { id: groupId } = useParams<{ id: string }>();
@@ -28,6 +33,9 @@ export default function GroupPage() {
     messageId: string | null;
   } | null>(null);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [replyingTo, setReplyingTo] = useState<IGroupMessage | null>(null);
+  const [voiceSending, setVoiceSending] = useState(false);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -35,6 +43,15 @@ export default function GroupPage() {
   const navigate = useNavigate();
   const [toast, setToast] = useState<string | null>(null);
   const attachmentUrlsRef = useRef<string[]>([]);
+  const messageRefs = useRef(new Map<string, HTMLDivElement>());
+  const voiceRecorder = useVoiceRecorder();
+
+  useEffect(() => {
+    if (!voiceRecorder.recordingError) return;
+    setToast(voiceRecorder.recordingError);
+    const timer = window.setTimeout(() => setToast(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [voiceRecorder.recordingError]);
 
   // Initialize keys, load the encrypted conversation, and connect an authenticated socket.
   useEffect(() => {
@@ -124,6 +141,20 @@ export default function GroupPage() {
         activeSocket.on("group_message_deleted", ({ id: messageId }) => {
           setMessages((previous) => previous.filter((message) => message._id !== messageId));
         });
+        activeSocket.on("message:reaction_updated", (update: {
+          groupId: string;
+          messageId: string;
+          reactions: IGroupMessage["reactions"];
+        }) => {
+          if (update.groupId !== groupId) return;
+          setMessages((previous) =>
+            previous.map((message) =>
+              message._id === update.messageId
+                ? { ...message, reactions: update.reactions || [] }
+                : message,
+            ),
+          );
+        });
         activeSocket.on("socket_error", (data: { error: string }) => setToast(data.error));
         activeSocket.on("connect_error", (error) => setToast(error.message));
       } catch (err) {
@@ -164,6 +195,126 @@ export default function GroupPage() {
 
   const isMine = (msg: IGroupMessage) => msg.sender._id === currentUser?._id;
 
+  const createReplyPreview = (message: IGroupMessage): MessageReplyPreview => ({
+    id: message._id || "",
+    senderId: message.sender._id,
+    senderName: message.sender._id === currentUser?._id
+      ? "You"
+      : [message.sender.name, message.sender.surname].filter(Boolean).join(" "),
+    type: message.type === "voice" ? "voice" : "text",
+    textSnippet: message.type === "voice" ? "" : (message.text || "").slice(0, 160),
+    durationSeconds: message.durationSeconds ?? null,
+  });
+
+  const toggleReaction = async (messageId: string, emoji: string) => {
+    if (!groupId) return;
+    try {
+      const response = await Axios.post(
+        `/groups/${groupId}/messages/${messageId}/reactions`,
+        { emoji },
+      );
+      setMessages((previous) =>
+        previous.map((message) =>
+          message._id === messageId
+            ? { ...message, reactions: response.data.reactions }
+            : message,
+        ),
+      );
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Could not update reaction");
+    }
+  };
+
+  const jumpToMessage = (reply: IMessageReplyPreview | null | undefined) => {
+    if (!reply) return;
+    const target = messageRefs.current.get(reply.id);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedMessageId(reply.id);
+    window.setTimeout(() => setHighlightedMessageId(null), 1800);
+  };
+
+  const discardVoiceUpload = async (uploadId: string) => {
+    try {
+      await Axios.delete(`/api/messages/voice/${uploadId}`);
+    } catch (error) {
+      console.error("Could not remove an unused voice upload:", error);
+    }
+  };
+
+  const sendVoiceRecording = async (recording: {
+    blob: Blob;
+    durationSeconds: number;
+    mimeType: string;
+  }) => {
+    if (!currentUser || !group || !groupId || !identity) return;
+    let uploadId: string | null = null;
+    setVoiceSending(true);
+    try {
+      const sourceFile = new File(
+        [recording.blob],
+        `voice.${recording.mimeType.split("/")[1]?.split(";")[0] || "audio"}`,
+        { type: recording.mimeType },
+      );
+      const encrypted = await encryptMessage(
+        "",
+        sourceFile,
+        group.members.map((member) => ({
+          userId: member._id,
+          devices: member.encryptionDevices || [],
+        })),
+        identity,
+        groupMessageContext(groupId),
+        replyingTo ? createReplyPreview(replyingTo) : null,
+      );
+      if (!encrypted.encryptedAttachment || !encrypted.attachmentIv) {
+        throw new Error("Could not encrypt the voice recording");
+      }
+      const formData = new FormData();
+      formData.append(
+        "audio",
+        new Blob([encrypted.encryptedAttachment], { type: "application/octet-stream" }),
+        "voice-message.bin",
+      );
+      formData.append("audioMimeType", recording.mimeType);
+      formData.append("durationSeconds", String(recording.durationSeconds));
+      const uploadResponse = await Axios.post("/api/messages/voice", formData);
+      uploadId = uploadResponse.data.uploadId as string;
+
+      const socket = socketRef.current;
+      if (!socket?.connected) throw new Error("Secure connection lost. Please try again.");
+      const acknowledgement = await socket.timeout(15000).emitWithAck("send_group_message", {
+        groupId,
+        type: "voice",
+        voiceUploadId: uploadId,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        encryptedKeys: encrypted.encryptedKeys,
+        attachmentIv: encrypted.attachmentIv,
+        replyToMessageId: replyingTo?._id || null,
+      });
+      if (!acknowledgement?.ok) {
+        throw new Error(acknowledgement?.error || "Could not send voice message");
+      }
+      setReplyingTo(null);
+    } catch (error) {
+      if (uploadId) await discardVoiceUpload(uploadId);
+      console.error("Could not encrypt or send group voice message:", error);
+      setToast(error instanceof Error ? error.message : "Could not send voice message");
+    } finally {
+      setVoiceSending(false);
+    }
+  };
+
+  const stopAndSendVoiceRecording = async () => {
+    try {
+      const recording = await voiceRecorder.stopRecording(true);
+      if (recording) await sendVoiceRecording(recording);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Could not finish voice recording");
+    }
+  };
+
   // ---------------- SEND / EDIT MESSAGE ----------------
   const handleSendMessage = async () => {
     if (!newMessage.trim() && !attachment) return;
@@ -178,6 +329,7 @@ export default function GroupPage() {
         })),
         identity,
         groupMessageContext(groupId),
+        replyingTo ? createReplyPreview(replyingTo) : null,
       );
       let attachmentPath = "";
       if (encrypted.encryptedAttachment) {
@@ -194,9 +346,12 @@ export default function GroupPage() {
         encryptedKeys: encrypted.encryptedKeys,
         attachment: attachmentPath,
         attachmentIv: encrypted.attachmentIv || "",
+        type: "text",
+        replyToMessageId: replyingTo?._id || null,
       });
       setNewMessage("");
       setAttachment(null);
+      setReplyingTo(null);
     } catch (error) {
       console.error("Could not encrypt or send group message:", error);
       setToast(error instanceof Error ? error.message : "Could not send encrypted message");
@@ -216,6 +371,7 @@ export default function GroupPage() {
     const msg = messages.find((message) => message._id === id);
     if (!msg?.text || msg.decryptionError) return;
     setEditingMsgId(id);
+    setReplyingTo(null);
     setNewMessage(msg.text);
   };
 
@@ -282,11 +438,16 @@ export default function GroupPage() {
           return (
             <motion.div
               key={msg._id}
+              ref={(element) => {
+                if (msg._id && element) messageRefs.current.set(msg._id, element);
+                else if (msg._id) messageRefs.current.delete(msg._id);
+              }}
+              id={msg._id ? `message-${msg._id}` : undefined}
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
-              className={`flex flex-col max-w-[70%] ${
+              className={`flex flex-col max-w-[70%] rounded-xl transition-shadow ${
                 mine ? "ml-auto items-end" : "mr-auto items-start"
-              }`}
+              } ${highlightedMessageId === msg._id ? "ring-4 ring-amber-300" : ""}`}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -316,31 +477,62 @@ export default function GroupPage() {
               )}
 
               {/* Message bubble */}
-              <div
-                className={`rounded-2xl p-4 shadow-md break-words ${
-                  mine
-                    ? "bg-green-500 text-white rounded-br-none"
-                    : "bg-white text-gray-800 rounded-bl-none"
-                }`}
+              <MessageInteractions
+                messageId={msg._id || ""}
+                reactions={msg.reactions}
+                userId={currentUser?._id || ""}
+                onToggleReaction={(emoji) => {
+                  if (msg._id) void toggleReaction(msg._id, emoji);
+                }}
+                onReply={() => {
+                  if (!msg._id) return;
+                  setReplyingTo(msg);
+                  setEditingMsgId(null);
+                  setNewMessage("");
+                }}
               >
-                <p>{msg.decryptionError || msg.text}</p>
-                {msg.attachment && !msg.decryptionError && msg.attachmentType?.startsWith("image/") && (
-                  <img
-                    src={msg.attachment}
-                    alt={msg.attachmentName || "Encrypted attachment"}
-                    className="cursor-pointer mt-2 w-56 h-56 object-cover rounded-lg shadow-sm"
-                  />
-                )}
-                {msg.attachment && !msg.decryptionError && !msg.attachmentType?.startsWith("image/") && (
-                  <a
-                    href={msg.attachment}
-                    download={msg.attachmentName || "attachment"}
-                    className="mt-2 block text-sm underline"
-                  >
-                    Download {msg.attachmentName || "attachment"}
-                  </a>
-                )}
-              </div>
+                <div
+                  className={`rounded-2xl p-4 shadow-md break-words max-w-[70vw] ${
+                    mine
+                      ? "bg-green-500 text-white rounded-br-none"
+                      : "bg-white text-gray-800 rounded-bl-none"
+                  }`}
+                >
+                  {msg.replyTo && (
+                    <ReplyQuote
+                      reply={msg.replyTo}
+                      mine={mine}
+                      onClick={() => jumpToMessage(msg.replyTo)}
+                    />
+                  )}
+                  {msg.type === "voice" && msg.attachment && !msg.decryptionError ? (
+                    <div className="flex items-center gap-2">
+                      <audio controls preload="metadata" src={msg.attachment} className="max-w-full" />
+                      <span className="whitespace-nowrap text-xs opacity-80">
+                        {formatVoiceDuration(msg.durationSeconds)}
+                      </span>
+                    </div>
+                  ) : (
+                    <p>{msg.decryptionError || msg.text}</p>
+                  )}
+                  {msg.attachment && msg.type !== "voice" && !msg.decryptionError && msg.attachmentType?.startsWith("image/") && (
+                    <img
+                      src={msg.attachment}
+                      alt={msg.attachmentName || "Encrypted attachment"}
+                      className="cursor-pointer mt-2 w-56 h-56 object-cover rounded-lg shadow-sm"
+                    />
+                  )}
+                  {msg.attachment && msg.type !== "voice" && !msg.decryptionError && !msg.attachmentType?.startsWith("image/") && (
+                    <a
+                      href={msg.attachment}
+                      download={msg.attachmentName || "attachment"}
+                      className="mt-2 block text-sm underline"
+                    >
+                      Download {msg.attachmentName || "attachment"}
+                    </a>
+                  )}
+                </div>
+              </MessageInteractions>
 
               {/* Message meta */}
               <div className="flex items-center gap-2 mt-1 text-xs">
@@ -357,7 +549,29 @@ export default function GroupPage() {
         <div ref={messagesEndRef}></div>
       </div>
       {/* Input */}
-      <div className="p-4 border-t border-gray-300 bg-white flex items-center gap-2">
+      <div className="p-4 border-t border-gray-300 bg-white flex flex-col gap-2">
+        {replyingTo && (
+          <div className="flex items-center justify-between rounded-xl bg-green-50 px-3 py-2 text-sm">
+            <div className="min-w-0">
+              <p className="font-semibold">
+                Replying to {createReplyPreview(replyingTo).senderName}
+              </p>
+              <p className="truncate text-gray-600">
+                {replyingTo.type === "voice"
+                  ? `Voice message · ${formatVoiceDuration(replyingTo.durationSeconds)}`
+                  : replyingTo.text || "Message"}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Cancel reply"
+              onClick={() => setReplyingTo(null)}
+              className="ml-2 rounded-full p-1 hover:bg-green-100"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
         {attachment && (
           <div className="flex items-center gap-2 bg-gray-100 p-2 rounded-lg shadow-sm">
             <span className="truncate max-w-xs">{attachment.name}</span>
@@ -369,36 +583,79 @@ export default function GroupPage() {
             </button>
           </div>
         )}
-        <button
-          onClick={handleAttachmentClick}
-          className="p-2 rounded-full hover:bg-gray-200 transition"
-        >
-          <ImageIcon className="w-6 h-6 text-gray-600" />
-        </button>
-        <input
-          type="file"
-          ref={fileInputRef}
-          className="hidden"
-          onChange={handleAttachmentChange}
-        />
-        <input
-          type="text"
-          maxLength={12000}
-          value={newMessage}
-          onChange={(e) => setNewMessage(e.target.value)}
-          placeholder="Type a message..."
-          className="flex-1 px-4 py-2 rounded-full border border-gray-300 focus:outline-none focus:ring-2 focus:ring-green-400"
-          onKeyDown={(e) =>
-            e.key === "Enter" &&
-            (editingMsgId ? saveEdit() : handleSendMessage())
-          }
-        />
-        <button
-          onClick={editingMsgId ? saveEdit : handleSendMessage}
-          className="bg-green-600 hover:bg-green-700 text-white p-3 rounded-full transition"
-        >
-          <Send size={20} />
-        </button>
+        {voiceRecorder.isRecording ? (
+          <div className="flex items-center justify-between rounded-full bg-red-50 px-4 py-2">
+            <span className="font-medium text-red-700">
+              <span className="mr-2 inline-block h-2 w-2 animate-pulse rounded-full bg-red-600" />
+              Recording {formatVoiceDuration(voiceRecorder.elapsedSeconds)}
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void voiceRecorder.stopRecording(false)}
+                className="rounded-full px-3 py-2 text-sm text-gray-700 hover:bg-gray-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void stopAndSendVoiceRecording()}
+                className="inline-flex items-center gap-2 rounded-full bg-green-600 px-4 py-2 text-sm font-semibold text-white hover:bg-green-700"
+              >
+                <Send size={16} /> Send
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleAttachmentClick}
+              className="p-2 rounded-full hover:bg-gray-200 transition"
+            >
+              <ImageIcon className="w-6 h-6 text-gray-600" />
+            </button>
+            <input
+              type="file"
+              ref={fileInputRef}
+              className="hidden"
+              onChange={handleAttachmentChange}
+            />
+            {!editingMsgId && (
+              <button
+                type="button"
+                aria-label="Record voice message"
+                disabled={Boolean(attachment) || voiceSending}
+                onClick={() => void voiceRecorder.startRecording().catch((error: unknown) => {
+                  setToast(error instanceof Error ? error.message : "Microphone access was denied");
+                })}
+                className="rounded-full p-2 text-green-700 transition hover:bg-green-100 disabled:opacity-40"
+              >
+                <Mic className="h-6 w-6" />
+              </button>
+            )}
+            <input
+              type="text"
+              maxLength={12000}
+              value={newMessage}
+              onChange={(e) => setNewMessage(e.target.value)}
+              placeholder="Type a message..."
+              disabled={voiceSending}
+              className="flex-1 px-4 py-2 rounded-full border border-gray-300 focus:outline-none focus:ring-2 focus:ring-green-400"
+              onKeyDown={(e) =>
+                e.key === "Enter" &&
+                (editingMsgId ? saveEdit() : handleSendMessage())
+              }
+            />
+            <button
+              disabled={voiceSending}
+              onClick={editingMsgId ? saveEdit : handleSendMessage}
+              className="bg-green-600 hover:bg-green-700 text-white p-3 rounded-full transition disabled:opacity-50"
+            >
+              <Send size={20} />
+            </button>
+          </div>
+        )}
+        {voiceSending && <span className="text-center text-xs text-gray-500">Sending encrypted voice message…</span>}
       </div>
       {/* Context Menu */}
       <AnimatePresence>

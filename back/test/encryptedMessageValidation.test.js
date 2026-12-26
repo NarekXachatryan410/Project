@@ -66,3 +66,27 @@ test("accepts only opaque encrypted attachment paths", () => {
     status: 400,
   })
 })
+
+test("accepts encrypted voice metadata and rejects malformed voice payloads", () => {
+  const message = {
+    ...validMessage(),
+    type: "voice",
+    audioUrl: "/api/messages/voice/550e8400-e29b-41d4-a716-446655440000.bin",
+    durationSeconds: 12.5,
+    attachmentIv: Buffer.alloc(12, 5).toString("base64"),
+  }
+  assert.doesNotThrow(() => validateEncryptedMessage(message, [sender, recipient]))
+
+  assert.throws(
+    () => validateEncryptedMessage({ ...message, audioUrl: "/uploads/voice/raw.mp4" }, [sender, recipient]),
+    { status: 400 },
+  )
+  assert.throws(
+    () => validateEncryptedMessage({ ...message, attachmentIv: "" }, [sender, recipient]),
+    { status: 400 },
+  )
+  assert.throws(
+    () => validateEncryptedMessage({ ...message, durationSeconds: 301 }, [sender, recipient]),
+    { status: 400 },
+  )
+})

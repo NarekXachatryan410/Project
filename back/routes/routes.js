@@ -4,6 +4,7 @@ const { authMiddlware } = require("../middlewares/authMiddlware.js")
 const { accountController, upload } = require("../controllers/accountController.js")
 const chatController = require("../controllers/chatController.js")
 const groupController = require("../controllers/groupController.js")
+const { messageRouter } = require("../controllers/messageController.js")
 const userRouter = express.Router()
 const accountRouter = express.Router()
 const chatRouter = express.Router()
@@ -53,8 +54,9 @@ groupsRouter.get('/', authMiddlware, groupController.getGroups)
 groupsRouter.get("/:id", authMiddlware, groupController.getGroupById)
 groupsRouter.patch("/upload", authMiddlware, upload.single("attachment"), groupController.upload)
 groupsRouter.get('/:id/messages', authMiddlware, groupController.getGroupMessagesById)
+groupsRouter.post('/:id/messages/:messageId/reactions', authMiddlware, groupController.toggleReaction)
 groupsRouter.delete("/:id/exit", authMiddlware, groupController.exit)
 //groupsRouter
 ///////////////////////////////////////////////////////////////////////
 
-module.exports = { userRouter, accountRouter, chatRouter, groupsRouter }
+module.exports = { userRouter, accountRouter, chatRouter, groupsRouter, messageRouter }

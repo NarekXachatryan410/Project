@@ -62,6 +62,30 @@ const validateEncryptedMessage = (data, users, allowedRecipients) => {
     throw new HttpError(400, "Message must be encrypted for every conversation device")
   }
 
+  const type = data.type || "text"
+  if (type !== "text" && type !== "voice") {
+    throw new HttpError(400, "Unsupported message type")
+  }
+
+  if (type === "voice") {
+    if (
+      data.attachment ||
+      typeof data.audioUrl !== "string" ||
+      !/^\/api\/messages\/voice\/[0-9a-f-]{36}\.bin$/.test(data.audioUrl) ||
+      !Number.isFinite(data.durationSeconds) ||
+      data.durationSeconds <= 0 ||
+      data.durationSeconds > 300 ||
+      !isIv(data.attachmentIv)
+    ) {
+      throw new HttpError(400, "Invalid encrypted voice message")
+    }
+    return
+  }
+
+  if (data.audioUrl != null || data.durationSeconds != null) {
+    throw new HttpError(400, "Voice metadata provided for a text message")
+  }
+
   if (data.attachment) {
     if (
       typeof data.attachment !== "string" ||

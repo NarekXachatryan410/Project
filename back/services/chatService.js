@@ -4,6 +4,10 @@ const directConversationRepository = require("../repositories/directConversation
 const blockRepository = require("../repositories/blockRepository")
 const { HttpError } = require("./authService")
 const { validateEncryptedMessage } = require("./encryptedMessageValidation")
+const { voiceMessageService } = require("./voiceMessageService")
+const { toDirectMessageObject } = require("./messageViewService")
+const { validateReactionEmoji } = require("./messageFeatureValidation")
+const mongoose = require("mongoose")
 
 const toId = (value) => value?.toString() || null
 
@@ -29,11 +33,16 @@ class ChatService {
       const initialMessage = conversation.initialMessage
         ? await chatRepository.findById(conversation.initialMessage)
         : null
-      return { messages: initialMessage ? [initialMessage] : [], conversation: metadata }
+      return {
+        messages: initialMessage ? [toDirectMessageObject(initialMessage)] : [],
+        conversation: metadata,
+      }
     }
 
     return {
-      messages: conversation.status === "accepted" ? history : [],
+      messages: conversation.status === "accepted"
+        ? history.map(toDirectMessageObject)
+        : [],
       conversation: metadata,
     }
   }
@@ -41,7 +50,8 @@ class ChatService {
   async getChats(userId) {
     const acceptedConversationIds =
       await directConversationRepository.findAcceptedIds(userId)
-    return chatRepository.findChats(userId, acceptedConversationIds)
+    return (await chatRepository.findChats(userId, acceptedConversationIds))
+      .map(toDirectMessageObject)
   }
 
   getRequests(userId) {
@@ -58,7 +68,12 @@ class ChatService {
     if (conversation?.status === "pending") {
       throw new HttpError(409, "Resolve the message request before deleting this conversation")
     }
-    return chatRepository.deleteConversation(myId, peerId)
+    const voiceUrls = await chatRepository.findVoiceUrlsForConversation(myId, peerId)
+    const result = await chatRepository.deleteConversation(myId, peerId)
+    await Promise.all(
+      voiceUrls.map((audioUrl) => voiceMessageService.deleteAudioIfUnreferenced(audioUrl))
+    )
+    return result
   }
 
   async canSend(from, to) {
@@ -97,7 +112,6 @@ class ChatService {
     if (!(await this.canSend(from, to))) {
       throw new HttpError(403, "This user has blocked you")
     }
-    await this.validateMessageRecipients(from, to, data)
 
     let conversation = await directConversationRepository.findByUsers(from, to)
     if (!conversation) {
@@ -110,7 +124,6 @@ class ChatService {
     if (conversation.status === "rejected") {
       throw new HttpError(403, "This message request was declined")
     }
-
     if (conversation.status === "pending") {
       if (conversation.requester.toString() !== from.toString()) {
         throw new HttpError(403, "You cannot message until the request is accepted")
@@ -118,49 +131,105 @@ class ChatService {
       if (conversation.initialMessage) {
         throw new HttpError(409, "Your message request is still pending")
       }
-
-      const message = await chatRepository.create({
-        from,
-        to,
-        conversationId: conversation._id,
-        ciphertext: data.ciphertext,
-        iv: data.iv,
-        encryptedKeys: data.encryptedKeys,
-        attachment: data.attachment || "",
-        attachmentIv: data.attachmentIv || "",
-        read: false,
-      })
-      const claimed = await directConversationRepository.claimInitialMessage(
-        conversation._id,
-        from,
-        message._id,
-      )
-      if (!claimed) {
-        await chatRepository.deleteById(message._id)
-        throw new HttpError(409, "A message request is already in progress")
-      }
-
-      return {
-        kind: "request",
-        requestId: conversation._id.toString(),
-        requester: from.toString(),
-        recipient: to.toString(),
-        message,
-      }
     }
 
-    const message = await chatRepository.create({
+    const type = data.type || "text"
+    if (type !== "text" && type !== "voice") {
+      throw new HttpError(400, "Unsupported message type")
+    }
+    if (type === "voice" && !data.voiceUploadId) {
+      throw new HttpError(400, "Voice upload is required")
+    }
+
+    let voiceUpload = null
+    if (type === "voice") {
+      voiceUpload = await voiceMessageService.findPending(data.voiceUploadId, from)
+    }
+    const messageData = {
       from,
       to,
       conversationId: conversation._id,
       ciphertext: data.ciphertext,
       iv: data.iv,
+      type,
+      audioUrl: voiceUpload?.audioUrl || null,
+      durationSeconds: voiceUpload?.durationSeconds ?? null,
+      replyToMessageId: data.replyToMessageId || null,
       encryptedKeys: data.encryptedKeys,
-      attachment: data.attachment || "",
+      attachment: type === "text" ? data.attachment || "" : "",
       attachmentIv: data.attachmentIv || "",
       read: false,
-    })
-    return { kind: "message", message }
+    }
+    const [sender, recipient] = await Promise.all([
+      userRepository.findById(from),
+      userRepository.findById(to),
+    ])
+    if (!sender || !recipient) throw new HttpError(404, "Recipient not found")
+    validateEncryptedMessage(messageData, [sender, recipient])
+    if (messageData.replyToMessageId) {
+      if (!mongoose.isValidObjectId(messageData.replyToMessageId)) {
+        throw new HttpError(400, "Invalid reply target")
+      }
+      const parent = await chatRepository.findReplyTarget(
+        messageData.replyToMessageId,
+        from,
+        to,
+      )
+      if (!parent) throw new HttpError(404, "Reply target not found in this conversation")
+    }
+
+    let claimedVoiceUpload = null
+    if (type === "voice") {
+      claimedVoiceUpload = await voiceMessageService.claim(data.voiceUploadId, from)
+      if (
+        claimedVoiceUpload.audioUrl !== messageData.audioUrl ||
+        claimedVoiceUpload.durationSeconds !== messageData.durationSeconds
+      ) {
+        await voiceMessageService.release(data.voiceUploadId, from)
+        throw new HttpError(409, "Voice upload changed before the message was sent")
+      }
+    }
+
+    let message
+    try {
+      message = await chatRepository.create(messageData)
+      if (conversation.status === "pending") {
+        const claimed = await directConversationRepository.claimInitialMessage(
+          conversation._id,
+          from,
+          message._id,
+        )
+        if (!claimed) {
+          await chatRepository.deleteById(message._id)
+          throw new HttpError(409, "A message request is already in progress")
+        }
+      }
+    } catch (error) {
+      if (claimedVoiceUpload) {
+        await voiceMessageService.release(data.voiceUploadId, from)
+      }
+      throw error
+    }
+
+    if (claimedVoiceUpload) {
+      try {
+        await voiceMessageService.complete(data.voiceUploadId)
+      } catch (error) {
+        console.error("Message was saved but its voice upload reservation could not be cleared:", error)
+      }
+    }
+
+    if (conversation.status === "pending") {
+      return {
+        kind: "request",
+        requestId: conversation._id.toString(),
+        requester: from.toString(),
+        recipient: to.toString(),
+        message: toDirectMessageObject(message),
+      }
+    }
+
+    return { kind: "message", message: toDirectMessageObject(message) }
   }
 
   async resolveMessageRequest(requestId, userId, status) {
@@ -192,7 +261,10 @@ class ChatService {
     )
     if (!resolved) throw new HttpError(409, "This message request is no longer pending")
     if (status === "rejected" && request.initialMessage) {
-      await chatRepository.deleteById(request.initialMessage)
+      const deleted = await chatRepository.deleteById(request.initialMessage)
+      if (deleted?.audioUrl) {
+        await voiceMessageService.deleteAudioIfUnreferenced(deleted.audioUrl)
+      }
     }
 
     return {
@@ -213,6 +285,9 @@ class ChatService {
     }
     const deleted = await chatRepository.deleteOwnedMessage(id, userId)
     if (!deleted) throw new HttpError(404, "Message not found")
+    if (deleted.audioUrl) {
+      await voiceMessageService.deleteAudioIfUnreferenced(deleted.audioUrl)
+    }
     return deleted
   }
 
@@ -220,6 +295,9 @@ class ChatService {
     const existing = await chatRepository.findById(id)
     if (!existing || existing.from.toString() !== userId.toString()) {
       throw new HttpError(404, "Message not found")
+    }
+    if (existing.type === "voice") {
+      throw new HttpError(409, "Voice messages cannot be edited")
     }
     if (existing.conversationId) {
       const conversation = await directConversationRepository.findById(existing.conversationId)
@@ -248,7 +326,58 @@ class ChatService {
       iv: data.iv,
     })
     if (!message) throw new HttpError(404, "Message not found")
-    return message
+    return toDirectMessageObject(message)
+  }
+
+  async toggleReaction(messageId, userId, emoji) {
+    validateReactionEmoji(emoji)
+    if (!mongoose.isValidObjectId(messageId)) throw new HttpError(400, "Invalid message id")
+    const message = await chatRepository.findById(messageId)
+    if (!message) throw new HttpError(404, "Message not found")
+    const from = message.from.toString()
+    const to = message.to.toString()
+    if (userId.toString() !== from && userId.toString() !== to) {
+      throw new HttpError(404, "Message not found")
+    }
+    const conversation = await directConversationRepository.findByUsers(from, to)
+    if (conversation && conversation.status !== "accepted") {
+      throw new HttpError(409, "Reactions are unavailable until the request is accepted")
+    }
+    const updated = await chatRepository.toggleReaction(
+      messageId,
+      from,
+      to,
+      userId,
+      emoji,
+    )
+    if (!updated) throw new HttpError(404, "Message not found")
+    return {
+      messageId: updated._id.toString(),
+      reactions: updated.reactions || [],
+      from,
+      to,
+    }
+  }
+
+  async getReactionUpdate(messageId, userId) {
+    if (!mongoose.isValidObjectId(messageId)) throw new HttpError(400, "Invalid message id")
+    const message = await chatRepository.findById(messageId)
+    if (!message) throw new HttpError(404, "Message not found")
+    const from = message.from.toString()
+    const to = message.to.toString()
+    if (userId.toString() !== from && userId.toString() !== to) {
+      throw new HttpError(404, "Message not found")
+    }
+    const conversation = await directConversationRepository.findByUsers(from, to)
+    if (conversation && conversation.status !== "accepted") {
+      throw new HttpError(409, "Reactions are unavailable until the request is accepted")
+    }
+    return {
+      messageId: message._id.toString(),
+      reactions: message.reactions || [],
+      from,
+      to,
+    }
   }
 
   async markRead(messageIds, userId) {

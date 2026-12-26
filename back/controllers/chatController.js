@@ -38,6 +38,7 @@ class ChatController {
     const result = await chatService.deleteConversation(req.user.id, req.params.id)
     res.status(200).send({ message: "Chat deleted", deletedCount: result.deletedCount })
   })
+
 }
 
 module.exports = new ChatController()

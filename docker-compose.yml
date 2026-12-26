@@ -22,6 +22,8 @@ services:
       DATABASE: mongodb://mongo:27017/whatsapp_clone
       API_PORT: 4002
       CORS_ORIGIN: http://localhost:5173
+      NODE_ENV: development
+      SOCKET_SERVER_URL: http://socket:4010
     volumes:
       - api_uploads:/app/uploads
     ports:

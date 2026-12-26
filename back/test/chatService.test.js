@@ -13,6 +13,8 @@ const originalMethods = {
   hasConversation: chatRepository.hasConversation,
   createMessage: chatRepository.create,
   deleteMessage: chatRepository.deleteById,
+  findMessage: chatRepository.findById,
+  toggleReaction: chatRepository.toggleReaction,
   findConversationState: directConversationRepository.findByUsers,
   createPending: directConversationRepository.createPending,
   claimInitialMessage: directConversationRepository.claimInitialMessage,
@@ -58,6 +60,8 @@ const restoreRepositories = () => {
   chatRepository.hasConversation = originalMethods.hasConversation
   chatRepository.create = originalMethods.createMessage
   chatRepository.deleteById = originalMethods.deleteMessage
+  chatRepository.findById = originalMethods.findMessage
+  chatRepository.toggleReaction = originalMethods.toggleReaction
   directConversationRepository.findByUsers = originalMethods.findConversationState
   directConversationRepository.createPending = originalMethods.createPending
   directConversationRepository.claimInitialMessage = originalMethods.claimInitialMessage
@@ -153,6 +157,44 @@ test("only the recipient can resolve a pending request and rejection removes its
     const result = await chatService.resolveMessageRequest("request-2", "bob", "rejected")
     assert.equal(result.status, "rejected")
     assert.equal(removedMessageId, "message-2")
+  } finally {
+    restoreRepositories()
+  }
+})
+
+test("direct message reactions are restricted to participants in accepted conversations", async () => {
+  const messageId = "cccccccccccccccccccccccc"
+  let toggleCount = 0
+  chatRepository.findById = async () => ({
+    _id: messageId,
+    from: "alice",
+    to: "bob",
+    reactions: [],
+  })
+  chatRepository.toggleReaction = async (_id, from, to, userId, emoji) => {
+    toggleCount += 1
+    return {
+      _id,
+      from,
+      to,
+      reactions: [{ userId, emoji }],
+    }
+  }
+  directConversationRepository.findByUsers = async () => ({ status: "accepted" })
+
+  try {
+    const result = await chatService.toggleReaction(messageId, "bob", "❤️")
+    assert.equal(result.reactions[0].emoji, "❤️")
+    await assert.rejects(chatService.toggleReaction(messageId, "mallory", "❤️"), {
+      status: 404,
+    })
+    assert.equal(toggleCount, 1)
+
+    directConversationRepository.findByUsers = async () => ({ status: "pending" })
+    await assert.rejects(chatService.toggleReaction(messageId, "alice", "👍"), {
+      status: 409,
+    })
+    assert.equal(toggleCount, 1)
   } finally {
     restoreRepositories()
   }

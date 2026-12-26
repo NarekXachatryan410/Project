@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Send, Image as ImageIcon, ArrowLeft, Edit, X, LockKeyhole, Check } from "lucide-react";
+import { Send, Image as ImageIcon, ArrowLeft, Edit, X, LockKeyhole, Check, Mic } from "lucide-react";
 import { useParams, useNavigate } from "react-router-dom";
 import { Axios } from "../api/api";
-import type { IDirectConversation, IMessage, IUser } from "../lib/types";
+import type { IDirectConversation, IMessage, IMessageReplyPreview, IUser } from "../lib/types";
 import io, { type Socket } from "socket.io-client";
 import {
   decryptMessage,
@@ -11,8 +11,13 @@ import {
   encryptMessage,
   initializeEncryptionDevice,
   reencryptMessageText,
+  type MessageReplyPreview,
   type EncryptionIdentity,
 } from "../lib/encryption";
+import { useVoiceRecorder } from "../hooks/useVoiceRecorder";
+import MessageInteractions from "./MessageInteractions";
+import ReplyQuote from "./ReplyQuote";
+import { formatVoiceDuration } from "../lib/messageFormatting";
 
 export default function ChatPage() {
   const [messages, setMessages] = useState<IMessage[]>([]);
@@ -27,12 +32,17 @@ export default function ChatPage() {
   const [identity, setIdentity] = useState<EncryptionIdentity | null>(null);
   const [conversation, setConversation] = useState<IDirectConversation | null>(null);
   const [requestActionPending, setRequestActionPending] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<IMessage | null>(null);
+  const [voiceSending, setVoiceSending] = useState(false);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const { id } = useParams();
   const navigate = useNavigate();
   const bottomRef = useRef<HTMLDivElement>(null);
   const socketRef = useRef<Socket | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentUrlsRef = useRef<string[]>([]);
+  const messageRefs = useRef(new Map<string, HTMLDivElement>());
+  const voiceRecorder = useVoiceRecorder();
 
   // Fetch initial data
   useEffect(() => {
@@ -185,6 +195,18 @@ export default function ChatPage() {
     socket.on("message_read", (data: { messageIds: string[] }) =>
       setMessages(prev => prev.map(m => (data.messageIds.includes(m._id) ? { ...m, read: true } : m)))
     );
+    socket.on("message:reaction_updated", (data: {
+      messageId: string;
+      reactions: IMessage["reactions"];
+    }) => {
+      setMessages((previous) =>
+        previous.map((message) =>
+          message._id === data.messageId
+            ? { ...message, reactions: data.reactions || [] }
+            : message,
+        ),
+      );
+    });
     socket.on("socket_error", (data: { error: string }) => {
       setRequestActionPending(false);
       showToast(data.error);
@@ -238,7 +260,33 @@ export default function ChatPage() {
     setTimeout(() => setToast(null), 1500);
   };
 
+  useEffect(() => {
+    if (!voiceRecorder.recordingError) return;
+    setToast(voiceRecorder.recordingError);
+    const timer = window.setTimeout(() => setToast(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [voiceRecorder.recordingError]);
+
+  const discardVoiceUpload = async (uploadId: string) => {
+    try {
+      await Axios.delete(`/api/messages/voice/${uploadId}`);
+    } catch (error) {
+      console.error("Could not remove an unused voice upload:", error);
+    }
+  };
+
   const isMine = (msg: IMessage) => msg.from === myself?._id;
+
+  const createReplyPreview = (message: IMessage): MessageReplyPreview => ({
+    id: message._id,
+    senderId: message.from,
+    senderName: message.from === myself?._id
+      ? "You"
+      : [user?.name, user?.surname].filter(Boolean).join(" "),
+    type: message.type === "voice" ? "voice" : "text",
+    textSnippet: message.type === "voice" ? "" : (message.text || "").slice(0, 160),
+    durationSeconds: message.durationSeconds ?? null,
+  });
 
   // Send message
   const sendMessage = async () => {
@@ -254,6 +302,7 @@ export default function ChatPage() {
         ],
         identity,
         directMessageContext(myself._id, user._id),
+        replyingTo ? createReplyPreview(replyingTo) : null,
       );
       let attachmentPath = "";
       if (encrypted.encryptedAttachment) {
@@ -273,13 +322,113 @@ export default function ChatPage() {
         encryptedKeys: encrypted.encryptedKeys,
         attachment: attachmentPath,
         attachmentIv: encrypted.attachmentIv || "",
+        type: "text",
+        replyToMessageId: replyingTo?._id || null,
       });
       setText("");
       setAttachment(null);
+      setReplyingTo(null);
     } catch (error) {
       console.error("Could not encrypt or send message:", error);
       showToast(error instanceof Error ? error.message : "Could not send encrypted message");
     }
+  };
+
+  const sendVoiceRecording = async (recording: {
+    blob: Blob;
+    durationSeconds: number;
+    mimeType: string;
+  }) => {
+    if (!user || !myself || !identity) return;
+    let uploadId: string | null = null;
+    setVoiceSending(true);
+    try {
+      const sourceFile = new File(
+        [recording.blob],
+        `voice.${recording.mimeType.split("/")[1]?.split(";")[0] || "audio"}`,
+        { type: recording.mimeType },
+      );
+      const encrypted = await encryptMessage(
+        "",
+        sourceFile,
+        [
+          { userId: myself._id, devices: myself.encryptionDevices || [] },
+          { userId: user._id, devices: user.encryptionDevices || [] },
+        ],
+        identity,
+        directMessageContext(myself._id, user._id),
+        replyingTo ? createReplyPreview(replyingTo) : null,
+      );
+      if (!encrypted.encryptedAttachment || !encrypted.attachmentIv) {
+        throw new Error("Could not encrypt the voice recording");
+      }
+      const formData = new FormData();
+      formData.append(
+        "audio",
+        new Blob([encrypted.encryptedAttachment], { type: "application/octet-stream" }),
+        "voice-message.bin",
+      );
+      formData.append("audioMimeType", recording.mimeType);
+      formData.append("durationSeconds", String(recording.durationSeconds));
+      const uploadResponse = await Axios.post("/api/messages/voice", formData);
+      uploadId = uploadResponse.data.uploadId as string;
+
+      const socket = socketRef.current;
+      if (!socket?.connected) throw new Error("Secure connection lost. Please try again.");
+      const acknowledgement = await socket.timeout(15000).emitWithAck("send_message", {
+        to: user._id,
+        type: "voice",
+        voiceUploadId: uploadId,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        encryptedKeys: encrypted.encryptedKeys,
+        attachmentIv: encrypted.attachmentIv,
+        replyToMessageId: replyingTo?._id || null,
+      });
+      if (!acknowledgement?.ok) {
+        throw new Error(acknowledgement?.error || "Could not send voice message");
+      }
+      setReplyingTo(null);
+    } catch (error) {
+      if (uploadId) await discardVoiceUpload(uploadId);
+      console.error("Could not encrypt or send voice message:", error);
+      showToast(error instanceof Error ? error.message : "Could not send voice message");
+    } finally {
+      setVoiceSending(false);
+    }
+  };
+
+  const stopAndSendVoiceRecording = async () => {
+    try {
+      const recording = await voiceRecorder.stopRecording(true);
+      if (recording) await sendVoiceRecording(recording);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not finish voice recording");
+    }
+  };
+
+  const toggleReaction = async (messageId: string, emoji: string) => {
+    try {
+      const response = await Axios.post(`/api/messages/${messageId}/reactions`, { emoji });
+      setMessages((previous) =>
+        previous.map((message) =>
+          message._id === messageId
+            ? { ...message, reactions: response.data.reactions }
+            : message,
+        ),
+      );
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not update reaction");
+    }
+  };
+
+  const jumpToMessage = (reply: IMessageReplyPreview | null | undefined) => {
+    if (!reply) return;
+    const target = messageRefs.current.get(reply.id);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedMessageId(reply.id);
+    window.setTimeout(() => setHighlightedMessageId(null), 1800);
   };
 
   const resolveRequest = (action: "accept" | "reject") => {
@@ -305,8 +454,9 @@ export default function ChatPage() {
 
   const handleEdit = (msgId: string) => {
     const msg = messages.find(m => m._id === msgId);
-    if (!msg) return;
+    if (!msg || msg.type === "voice") return;
     setEditingMsgId(msgId);
+    setReplyingTo(null);
     setText(msg.text || "");
   };
 
@@ -406,6 +556,11 @@ export default function ChatPage() {
           return (
             <div
               key={msg._id}
+              ref={(element) => {
+                if (element) messageRefs.current.set(msg._id, element);
+                else messageRefs.current.delete(msg._id);
+              }}
+              id={`message-${msg._id}`}
               className={`flex items-end gap-3 ${mine ? "justify-end" : "justify-start"}`}
               onContextMenu={e => {
                 e.preventDefault();
@@ -425,26 +580,56 @@ export default function ChatPage() {
               )}
 
               {/* Bubble */}
-              <motion.div
-                initial={{ opacity: 0, y: 15 }}
-                animate={{ opacity: 1, y: 0 }}
-                className={`message-bubble relative p-5 text-base rounded-3xl shadow-xl max-w-[75%] break-words transition-transform duration-200
-                  ${mine
-                    ? "bg-gradient-to-br from-green-500 to-green-400 text-white rounded-br-none hover:scale-[1.05]"
-                    : "bg-white/80 text-gray-900 backdrop-blur-md rounded-bl-none hover:scale-[1.05]"
-                  }`}
+              <MessageInteractions
+                messageId={msg._id}
+                reactions={msg.reactions}
+                userId={myself?._id || ""}
+                disabled={conversation?.status === "pending" || conversation?.status === "rejected"}
+                onToggleReaction={(emoji) => void toggleReaction(msg._id, emoji)}
+                onReply={() => {
+                  setReplyingTo(msg);
+                  setEditingMsgId(null);
+                  setText("");
+                }}
               >
-                <p>{msg.decryptionError || msg.text}</p>
-                {msg.attachment && !msg.decryptionError && msg.attachmentType?.startsWith("image/") && (
-                  <img src={msg.attachment} alt={msg.attachmentName || "Encrypted attachment"} className="mt-3 w-56 h-56 object-cover rounded-lg shadow-md" />
-                )}
-                {msg.attachment && !msg.decryptionError && !msg.attachmentType?.startsWith("image/") && (
-                  <a href={msg.attachment} download={msg.attachmentName || "attachment"} className="mt-3 block text-sm underline">
-                    Download {msg.attachmentName || "attachment"}
-                  </a>
-                )}
-                {mine && <span className="absolute bottom-1 right-3 text-xs text-white/80">{msg.read ? "Seen" : "Sent"}</span>}
-              </motion.div>
+                <motion.div
+                  initial={{ opacity: 0, y: 15 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className={`message-bubble relative p-5 text-base rounded-3xl shadow-xl max-w-[75vw] break-words transition-colors duration-200 ${
+                    highlightedMessageId === msg._id ? "ring-4 ring-amber-300" : ""
+                  } ${mine
+                    ? "bg-gradient-to-br from-green-500 to-green-400 text-white rounded-br-none"
+                    : "bg-white/80 text-gray-900 backdrop-blur-md rounded-bl-none"
+                  }`}
+                >
+                  {msg.replyTo && (
+                    <ReplyQuote
+                      reply={msg.replyTo}
+                      mine={mine}
+                      onClick={() => jumpToMessage(msg.replyTo)}
+                    />
+                  )}
+                  {msg.type === "voice" && msg.attachment && !msg.decryptionError ? (
+                    <div className="flex items-center gap-2">
+                      <audio controls preload="metadata" src={msg.attachment} className="max-w-full" />
+                      <span className="whitespace-nowrap text-xs opacity-80">
+                        {formatVoiceDuration(msg.durationSeconds)}
+                      </span>
+                    </div>
+                  ) : (
+                    <p>{msg.decryptionError || msg.text}</p>
+                  )}
+                  {msg.attachment && msg.type !== "voice" && !msg.decryptionError && msg.attachmentType?.startsWith("image/") && (
+                    <img src={msg.attachment} alt={msg.attachmentName || "Encrypted attachment"} className="mt-3 w-56 h-56 object-cover rounded-lg shadow-md" />
+                  )}
+                  {msg.attachment && msg.type !== "voice" && !msg.decryptionError && !msg.attachmentType?.startsWith("image/") && (
+                    <a href={msg.attachment} download={msg.attachmentName || "attachment"} className="mt-3 block text-sm underline">
+                      Download {msg.attachmentName || "attachment"}
+                    </a>
+                  )}
+                  {mine && <span className="absolute bottom-1 right-3 text-xs text-white/80">{msg.read ? "Seen" : "Sent"}</span>}
+                </motion.div>
+              </MessageInteractions>
 
               {mine && (
                 <img
@@ -463,6 +648,28 @@ export default function ChatPage() {
       {/* Input */}
       {conversation?.status !== "pending" && conversation?.status !== "rejected" && (
       <div className="p-4 flex flex-col gap-2 border-t border-green-300 bg-white/80 shadow-inner backdrop-blur-lg rounded-t-xl">
+        {replyingTo && (
+          <div className="flex items-center justify-between rounded-xl bg-green-50 px-3 py-2 text-sm">
+            <div className="min-w-0">
+              <p className="font-semibold">
+                Replying to {createReplyPreview(replyingTo).senderName}
+              </p>
+              <p className="truncate text-gray-600">
+                {replyingTo.type === "voice"
+                  ? `Voice message · ${formatVoiceDuration(replyingTo.durationSeconds)}`
+                  : replyingTo.text || "Message"}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Cancel reply"
+              onClick={() => setReplyingTo(null)}
+              className="ml-2 rounded-full p-1 hover:bg-green-100"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
         {attachment && (
           <div className="flex items-center justify-between bg-white/90 rounded-xl p-2 shadow-md">
             <span className="truncate text-sm">{attachment.name}</span>
@@ -471,11 +678,48 @@ export default function ChatPage() {
             </button>
           </div>
         )}
+        {voiceRecorder.isRecording ? (
+          <div className="flex items-center justify-between rounded-full bg-red-50 px-4 py-2">
+            <span className="font-medium text-red-700">
+              <span className="mr-2 inline-block h-2 w-2 animate-pulse rounded-full bg-red-600" />
+              Recording {formatVoiceDuration(voiceRecorder.elapsedSeconds)}
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void voiceRecorder.stopRecording(false)}
+                className="rounded-full px-3 py-2 text-sm text-gray-700 hover:bg-gray-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void stopAndSendVoiceRecording()}
+                className="inline-flex items-center gap-2 rounded-full bg-green-600 px-4 py-2 text-sm font-semibold text-white hover:bg-green-700"
+              >
+                <Send size={16} /> Send
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="flex items-center gap-3">
           <button onClick={handleAttachmentClick} className="p-2 hover:bg-green-100 rounded-full transition shadow-md">
             <ImageIcon className="w-6 h-6 text-green-600" />
           </button>
           <input type="file" ref={fileInputRef} className="hidden" onChange={handleAttachmentChange} />
+          {!editingMsgId && (
+            <button
+              type="button"
+              aria-label="Record voice message"
+              disabled={Boolean(attachment) || voiceSending}
+              onClick={() => void voiceRecorder.startRecording().catch((error: unknown) => {
+                showToast(error instanceof Error ? error.message : "Microphone access was denied");
+              })}
+              className="rounded-full p-2 text-green-700 transition hover:bg-green-100 disabled:opacity-40"
+            >
+              <Mic className="h-6 w-6" />
+            </button>
+          )}
           <input
             type="text"
             maxLength={12000}
@@ -483,12 +727,15 @@ export default function ChatPage() {
             value={text}
             onChange={e => setText(e.target.value)}
             onKeyDown={e => e.key === "Enter" ? (editingMsgId ? saveEdit() : sendMessage()) : null}
+            disabled={voiceSending}
             className="flex-1 bg-green-50/50 border border-green-300 rounded-full px-5 py-3 text-base focus:outline-none focus:ring-2 focus:ring-green-400 backdrop-blur-sm"
           />
-          <button onClick={editingMsgId ? saveEdit : sendMessage} className="bg-green-500 hover:bg-green-600 rounded-full p-3 transition shadow-lg">
+          <button disabled={voiceSending} onClick={editingMsgId ? saveEdit : sendMessage} className="bg-green-500 hover:bg-green-600 rounded-full p-3 transition shadow-lg disabled:opacity-50">
             {editingMsgId ? <Edit className="w-6 h-6 text-white" /> : <Send className="w-6 h-6 text-white" />}
           </button>
         </div>
+        )}
+        {voiceSending && <span className="text-center text-xs text-gray-500">Sending encrypted voice message…</span>}
       </div>
       )}
 

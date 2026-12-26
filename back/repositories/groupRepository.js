@@ -1,5 +1,11 @@
 const { Group, GroupMessage } = require("../schemas/schema")
 
+const replyPreviewPopulate = {
+  path: "replyToMessageId",
+  select: "sender type durationSeconds",
+  populate: { path: "sender", select: "name surname" },
+}
+
 class GroupRepository {
   findForUser(userId) {
     return Group.find({ members: userId }).populate("members", "name surname picture")
@@ -35,11 +41,15 @@ class GroupRepository {
   findMessages(groupId) {
     return GroupMessage.find({ groupId })
       .populate("sender", "name surname login picture")
+      .populate(replyPreviewPopulate)
   }
 
   createMessage(data) {
     return GroupMessage.create(data).then((message) =>
-      message.populate("sender", "name surname login picture")
+      message.populate([
+        { path: "sender", select: "name surname login picture" },
+        replyPreviewPopulate,
+      ])
     )
   }
 
@@ -55,12 +65,58 @@ class GroupRepository {
     return GroupMessage.findOne({ _id: id, groupId, sender: senderId })
   }
 
+  findReplyTarget(id, groupId) {
+    return GroupMessage.findOne({ _id: id, groupId })
+  }
+
+  findMessageByAudioUrl(audioUrl) {
+    return GroupMessage.findOne({ audioUrl }).select("groupId")
+  }
+
+  findVoiceUrlsByGroup(groupId) {
+    return GroupMessage.distinct("audioUrl", { groupId, audioUrl: { $ne: null } })
+  }
+
+  async toggleReaction(id, groupId, userId, emoji) {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const removed = await GroupMessage.findOneAndUpdate(
+        {
+          _id: id,
+          groupId,
+          reactions: { $elemMatch: { userId, emoji } },
+        },
+        { $pull: { reactions: { userId, emoji } } },
+        { new: true },
+      ).populate([
+        { path: "sender", select: "name surname login picture" },
+        replyPreviewPopulate,
+      ])
+      if (removed) return removed
+
+      const added = await GroupMessage.findOneAndUpdate(
+        {
+          _id: id,
+          groupId,
+          reactions: { $not: { $elemMatch: { userId, emoji } } },
+        },
+        { $push: { reactions: { userId, emoji, createdAt: new Date() } } },
+        { new: true },
+      ).populate([
+        { path: "sender", select: "name surname login picture" },
+        replyPreviewPopulate,
+      ])
+      if (added) return added
+    }
+    return null
+  }
+
   editMessage(id, groupId, senderId, update) {
     return GroupMessage.findOneAndUpdate(
       { _id: id, groupId, sender: senderId },
       update,
       { new: true }
     ).populate("sender", "name surname login picture")
+      .populate(replyPreviewPopulate)
   }
 }
 

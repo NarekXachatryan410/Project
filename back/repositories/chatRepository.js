@@ -1,11 +1,19 @@
 const mongoose = require("mongoose")
 const { Message } = require("../schemas/schema")
 
+const replyPreviewPopulate = {
+  path: "replyToMessageId",
+  select: "from type durationSeconds",
+  populate: { path: "from", select: "name surname" },
+}
+
 class ChatRepository {
   findConversation(myId, peerId) {
     return Message.find({
       $or: [{ from: myId, to: peerId }, { from: peerId, to: myId }],
-    }).sort({ createdAt: 1, _id: 1 })
+    })
+      .populate(replyPreviewPopulate)
+      .sort({ createdAt: 1, _id: 1 })
   }
 
   async findChats(userId, acceptedConversationIds = []) {
@@ -45,6 +53,7 @@ class ChatRepository {
     await Message.populate(chats, [
       { path: "from", select: "name surname login picture" },
       { path: "to", select: "name surname login picture" },
+      replyPreviewPopulate,
     ])
     return chats
   }
@@ -59,11 +68,68 @@ class ChatRepository {
   }
 
   create(data) {
-    return Message.create(data)
+    return Message.create(data).then((message) => message.populate(replyPreviewPopulate))
   }
 
   findById(id) {
-    return Message.findById(id)
+    return Message.findById(id).populate(replyPreviewPopulate)
+  }
+
+  findReplyTarget(id, firstId, secondId) {
+    return Message.findOne({
+      _id: id,
+      $or: [
+        { from: firstId, to: secondId },
+        { from: secondId, to: firstId },
+      ],
+    })
+  }
+
+  findByAudioUrl(audioUrl) {
+    return Message.findOne({ audioUrl }).select("from to")
+  }
+
+  findVoiceUrlsForConversation(firstId, secondId) {
+    return Message.distinct("audioUrl", {
+      audioUrl: { $ne: null },
+      $or: [
+        { from: firstId, to: secondId },
+        { from: secondId, to: firstId },
+      ],
+    })
+  }
+
+  async toggleReaction(id, firstId, secondId, userId, emoji) {
+    const conversation = {
+      $or: [
+        { from: firstId, to: secondId },
+        { from: secondId, to: firstId },
+      ],
+    }
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const removed = await Message.findOneAndUpdate(
+        {
+          _id: id,
+          ...conversation,
+          reactions: { $elemMatch: { userId, emoji } },
+        },
+        { $pull: { reactions: { userId, emoji } } },
+        { new: true },
+      ).populate(replyPreviewPopulate)
+      if (removed) return removed
+
+      const added = await Message.findOneAndUpdate(
+        {
+          _id: id,
+          ...conversation,
+          reactions: { $not: { $elemMatch: { userId, emoji } } },
+        },
+        { $push: { reactions: { userId, emoji, createdAt: new Date() } } },
+        { new: true },
+      ).populate(replyPreviewPopulate)
+      if (added) return added
+    }
+    return null
   }
 
   deleteById(id) {
@@ -72,6 +138,7 @@ class ChatRepository {
 
   updateById(id, from, update) {
     return Message.findOneAndUpdate({ _id: id, from }, update, { new: true })
+      .populate(replyPreviewPopulate)
   }
 
   async deleteOwnedMessage(id, from) {

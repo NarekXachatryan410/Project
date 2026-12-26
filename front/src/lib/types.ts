@@ -10,10 +10,31 @@ export interface IMessage {
     attachmentIv?: string
     attachmentName?: string
     attachmentType?: string
+    type?: "text" | "voice"
+    audioUrl?: string | null
+    durationSeconds?: number | null
+    replyToMessageId?: string | null
+    replyTo?: IMessageReplyPreview | null
+    reactions?: IMessageReaction[]
     decryptionError?: string
     createdAt: string
     read: boolean
     error?: string
+}
+
+export interface IMessageReaction {
+    userId: string
+    emoji: string
+    createdAt?: string
+}
+
+export interface IMessageReplyPreview {
+    id: string
+    senderId: string | null
+    senderName: string
+    type: "text" | "voice"
+    textSnippet: string | null
+    durationSeconds: number | null
 }
 
 export interface IEncryptionDevice {
@@ -48,6 +69,12 @@ export interface IGroupMessage {
     attachmentIv?: string
     attachmentName?: string
     attachmentType?: string
+    type?: "text" | "voice"
+    audioUrl?: string | null
+    durationSeconds?: number | null
+    replyToMessageId?: string | null
+    replyTo?: IMessageReplyPreview | null
+    reactions?: IMessageReaction[]
     decryptionError?: string
     readBy?: IUser[],
     createdAt?: string

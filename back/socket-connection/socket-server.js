@@ -11,6 +11,7 @@ const groupService = require("../services/groupService")
 const { HttpError } = require("../services/authService")
 
 const app = express()
+app.use(express.json({ limit: "8kb" }))
 const server = createServer(app)
 const allowedOrigins = (process.env.SOCKET_ORIGIN || process.env.CORS_ORIGIN || "http://localhost:5173")
   .split(",")
@@ -21,6 +22,53 @@ const io = new Server(server, {
 })
 
 app.get("/health", (req, res) => res.status(200).send({ status: "ok" }))
+
+app.post("/internal/message-reactions", async (req, res) => {
+  const token = req.headers.authorization?.startsWith("Bearer ")
+    ? req.headers.authorization.slice(7)
+    : ""
+  let decoded
+  try {
+    decoded = verify(token, process.env.JWT_SECRET)
+  } catch {
+    return res.status(401).send({ error: "Authentication required" })
+  }
+  if (
+    typeof decoded === "string" ||
+    decoded.service !== "api" ||
+    typeof decoded.userId !== "string"
+  ) {
+    return res.status(401).send({ error: "Authentication required" })
+  }
+
+  try {
+    if (req.body.groupId) {
+      const update = await groupService.getReactionUpdate(
+        req.body.messageId,
+        req.body.groupId,
+        decoded.userId,
+      )
+      io.to(update.groupId).emit("message:reaction_updated", update)
+    } else {
+      const update = await chatService.getReactionUpdate(
+        req.body.messageId,
+        decoded.userId,
+      )
+      io.to(update.from).to(update.to).emit("message:reaction_updated", {
+        messageId: update.messageId,
+        reactions: update.reactions,
+      })
+    }
+    res.status(204).end()
+  } catch (error) {
+    if (error instanceof HttpError) {
+      res.status(error.status).send({ error: error.message })
+      return
+    }
+    console.error("Internal reaction broadcast failed:", error)
+    res.status(500).send({ error: "Unable to broadcast reaction" })
+  }
+})
 
 io.use(async (socket, next) => {
   try {
@@ -37,14 +85,19 @@ io.use(async (socket, next) => {
 })
 
 const onProtectedEvent = (socket, event, handler) => {
-  socket.on(event, async (data) => {
+  socket.on(event, async (data, acknowledge) => {
     try {
-      await handler(data)
+      const result = await handler(data)
+      if (typeof acknowledge === "function") acknowledge({ ok: true, result })
     } catch (error) {
       console.error(`Socket ${event} failed:`, error)
+      const message = error instanceof HttpError
+        ? error.message
+        : "Unable to complete the request"
+      if (typeof acknowledge === "function") acknowledge({ ok: false, error: message })
       socket.emit("socket_error", {
         event,
-        error: error instanceof HttpError ? error.message : "Unable to complete the request",
+        error: message,
       })
     }
   })
@@ -73,11 +126,12 @@ io.on("connection", (socket) => {
       }
       io.to(userId).emit("message_request_sent", request)
       io.to(result.recipient).emit("message_request_received", request)
-      return
+      return result
     }
     const message = result.message
     io.to(userId).emit("message_sent", message)
     io.to(data.to).emit("receive_message", message)
+    return result
   })
 
   onProtectedEvent(socket, "accept_message_request", async (data = {}) => {
@@ -124,6 +178,10 @@ io.on("connection", (socket) => {
   onProtectedEvent(socket, "send_group_message", async (data = {}) => {
     const message = await groupService.sendMessage(userId, data)
     io.to(data.groupId).emit("receive_group_message", message)
+    if (!socket.rooms.has(data.groupId.toString())) {
+      io.to(userId).emit("receive_group_message", message)
+    }
+    return message
   })
 
   onProtectedEvent(socket, "delete_group_message", async (data = {}) => {
