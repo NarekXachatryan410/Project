@@ -3,9 +3,12 @@ require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") }
 const express = require("express")
 const { createServer } = require("http")
 const { Server } = require("socket.io")
+const { verify } = require("jsonwebtoken")
 const { connect } = require("../db/db")
+const userRepository = require("../repositories/userRepository")
 const chatService = require("../services/chatService")
 const groupService = require("../services/groupService")
+const { HttpError } = require("../services/authService")
 
 const app = express()
 const server = createServer(app)
@@ -19,52 +22,123 @@ const io = new Server(server, {
 
 app.get("/health", (req, res) => res.status(200).send({ status: "ok" }))
 
-io.on("connection", (socket) => {
-  socket.on("join", (userId) => socket.join(userId))
-  socket.on("join_group", (groupId) => socket.join(groupId))
+io.use(async (socket, next) => {
+  try {
+    const token = socket.handshake.auth?.token
+    if (typeof token !== "string") throw new Error("Missing token")
+    const decoded = verify(token, process.env.JWT_SECRET)
+    const user = await userRepository.findById(decoded.id)
+    if (!user || !user.isVerified) throw new Error("Invalid user")
+    socket.data.userId = user._id.toString()
+    next()
+  } catch {
+    next(new Error("Authentication required"))
+  }
+})
 
-  socket.on("send_message", async (data) => {
+const onProtectedEvent = (socket, event, handler) => {
+  socket.on(event, async (data) => {
     try {
-      if (!(await chatService.canSend(data.from, data.to))) {
-        io.in(data.from).emit("receive_message_error", { error: "this user has blocked you" })
-        return
-      }
-      const message = await chatService.sendMessage(data)
-      io.in(data.from).emit("message_sent", message)
-      io.in(data.to).emit("receive_message", message)
+      await handler(data)
     } catch (error) {
-      console.error("Error sending message:", error)
+      console.error(`Socket ${event} failed:`, error)
+      socket.emit("socket_error", {
+        event,
+        error: error instanceof HttpError ? error.message : "Unable to complete the request",
+      })
+    }
+  })
+}
+
+io.on("connection", (socket) => {
+  const userId = socket.data.userId
+  socket.join(userId)
+
+  onProtectedEvent(socket, "join_group", async (groupId) => {
+    if (!(await groupService.isMember(groupId, userId))) {
+      throw new HttpError(403, "You are not a member of this group")
+    }
+    await socket.join(groupId)
+  })
+
+  onProtectedEvent(socket, "send_message", async (data = {}) => {
+    const result = await chatService.sendMessage({ ...data, from: userId })
+    if (result.kind === "request") {
+      const request = {
+        requestId: result.requestId,
+        requester: result.requester,
+        recipient: result.recipient,
+        status: "pending",
+        message: result.message,
+      }
+      io.to(userId).emit("message_request_sent", request)
+      io.to(result.recipient).emit("message_request_received", request)
+      return
+    }
+    const message = result.message
+    io.to(userId).emit("message_sent", message)
+    io.to(data.to).emit("receive_message", message)
+  })
+
+  onProtectedEvent(socket, "accept_message_request", async (data = {}) => {
+    const result = await chatService.resolveMessageRequest(
+      data.requestId,
+      userId,
+      "accepted",
+    )
+    io.to(result.requester).emit("message_request_resolved", result)
+    io.to(result.recipient).emit("message_request_resolved", result)
+  })
+
+  onProtectedEvent(socket, "reject_message_request", async (data = {}) => {
+    const result = await chatService.resolveMessageRequest(
+      data.requestId,
+      userId,
+      "rejected",
+    )
+    io.to(result.requester).emit("message_request_resolved", result)
+    io.to(result.recipient).emit("message_request_resolved", result)
+  })
+
+  onProtectedEvent(socket, "delete_message", async (id) => {
+    const message = await chatService.deleteMessage(id, userId)
+    io.to(message.from.toString()).emit("message_deleted", id)
+    io.to(message.to.toString()).emit("message_deleted", id)
+  })
+
+  onProtectedEvent(socket, "edit_message", async (data = {}) => {
+    const updated = await chatService.editMessage(data._id, userId, data)
+    io.to(updated.from.toString()).emit("message_edited", updated)
+    io.to(updated.to.toString()).emit("message_edited", updated)
+  })
+
+  onProtectedEvent(socket, "message_read", async (data = {}) => {
+    const updatedMessages = await chatService.markRead(data.messageIds, userId)
+    const messageIds = updatedMessages.map((message) => message._id.toString())
+    io.to(userId).emit("message_read", { messageIds })
+    for (const senderId of new Set(updatedMessages.map((message) => message.from.toString()))) {
+      io.to(senderId).emit("message_read", { messageIds })
     }
   })
 
-  socket.on("delete_message", async (id) => {
-    await chatService.deleteMessage(id)
-    io.emit("message_deleted", id)
+  onProtectedEvent(socket, "send_group_message", async (data = {}) => {
+    const message = await groupService.sendMessage(userId, data)
+    io.to(data.groupId).emit("receive_group_message", message)
   })
 
-  socket.on("edit_message", async (data) => {
-    const updated = await chatService.editMessage(data._id, data.text)
-    io.emit("message_edited", { id: data._id, text: updated.text })
+  onProtectedEvent(socket, "delete_group_message", async (data = {}) => {
+    await groupService.deleteMessage(data.id, data.groupId, userId)
+    io.to(data.groupId).emit("group_message_deleted", data)
   })
 
-  socket.on("message_read", async ({ messageIds, to }) => {
-    await chatService.markRead(messageIds)
-    io.to(to).emit("message_read", { messageIds })
-  })
-
-  socket.on("send_group_message", async (data) => {
-    const message = await groupService.sendMessage(data)
-    socket.to(data.groupId).emit("receive_group_message", message)
-  })
-
-  socket.on("delete_group_message", async (data) => {
-    await groupService.deleteMessage(data.id)
-    socket.to(data.groupId).emit("group_message_deleted", data)
-  })
-
-  socket.on("edit_group_message", async (data) => {
-    const message = await groupService.editMessage(data._id, data.text)
-    socket.emit("group_message_edited", message)
+  onProtectedEvent(socket, "edit_group_message", async (data = {}) => {
+    const message = await groupService.editMessage(
+      data._id,
+      data.groupId,
+      userId,
+      data
+    )
+    io.to(data.groupId).emit("group_message_edited", message)
   })
 })
 

@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Send, Image as ImageIcon, ArrowLeft, Edit, X } from "lucide-react";
+import { Send, Image as ImageIcon, ArrowLeft, Edit, X, LockKeyhole, Check } from "lucide-react";
 import { useParams, useNavigate } from "react-router-dom";
 import { Axios } from "../api/api";
-import type { IMessage, IUser } from "../lib/types";
+import type { IDirectConversation, IMessage, IUser } from "../lib/types";
 import io, { type Socket } from "socket.io-client";
+import {
+  decryptMessage,
+  directMessageContext,
+  encryptMessage,
+  initializeEncryptionDevice,
+  reencryptMessageText,
+  type EncryptionIdentity,
+} from "../lib/encryption";
 
 export default function ChatPage() {
   const [messages, setMessages] = useState<IMessage[]>([]);
@@ -16,77 +24,193 @@ export default function ChatPage() {
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [blockedError, setBlockedError] = useState("");
+  const [identity, setIdentity] = useState<EncryptionIdentity | null>(null);
+  const [conversation, setConversation] = useState<IDirectConversation | null>(null);
+  const [requestActionPending, setRequestActionPending] = useState(false);
   const { id } = useParams();
   const navigate = useNavigate();
   const bottomRef = useRef<HTMLDivElement>(null);
   const socketRef = useRef<Socket | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachmentUrlsRef = useRef<string[]>([]);
 
   // Fetch initial data
   useEffect(() => {
     if (!id) return;
 
+    let cancelled = false;
     const fetchData = async () => {
-      const [userRes, meRes, chatRes] = await Promise.all([
-        Axios.get("/account/" + id),
-        Axios.get("/account/me"),
-        Axios.get("/chats/" + id)
-      ]);
-
-      setUser(userRes.data.user);
-      setMyself(meRes.data.user);
-
-      const msgs: IMessage[] = chatRes.data.messages;
-      setMessages(msgs);
-
-      // Mark unread messages as read
-      if (meRes.data.user?._id) {
-        const unreadIds = msgs.filter(m => m.to === meRes.data.user._id && !m.read).map(m => m._id);
-        if (unreadIds.length > 0) {
-          socketRef.current?.emit("message_read", {
-            messageIds: unreadIds,
-            from: meRes.data.user._id,
-            to: id,
+      try {
+        const [userRes, meRes, chatRes] = await Promise.all([
+          Axios.get("/account/" + id),
+          Axios.get("/account/me"),
+          Axios.get("/chats/" + id),
+        ]);
+        const peer = userRes.data.user as IUser;
+        const currentUser = meRes.data.user as IUser;
+        const deviceIdentity = await initializeEncryptionDevice(currentUser._id);
+        const conversationState = chatRes.data.conversation as IDirectConversation | null;
+        const context = directMessageContext(currentUser._id, peer._id);
+        const decryptedMessages = await Promise.all(
+          (chatRes.data.messages as IMessage[]).map(async (message) => {
+            try {
+              const content = await decryptMessage(
+                message,
+                currentUser._id,
+                deviceIdentity,
+                context,
+              );
+              if (content.attachment) attachmentUrlsRef.current.push(content.attachment);
+              return { ...message, ...content };
+            } catch (error) {
+              console.error("Could not decrypt direct message:", error);
+              return {
+                ...message,
+                text: "Unable to decrypt this message on this device.",
+                decryptionError: "No valid encryption key is available on this device.",
+              };
+            }
+          }),
+        );
+        if (cancelled) {
+          decryptedMessages.forEach((message) => {
+            if (message.attachment?.startsWith("blob:")) URL.revokeObjectURL(message.attachment);
           });
-          setMessages(prev =>
-            prev.map(m => (unreadIds.includes(m._id) ? { ...m, read: true } : m))
-          );
+          return;
         }
+        setUser(peer);
+        setMyself(currentUser);
+        setIdentity(deviceIdentity);
+        setConversation(conversationState);
+        setMessages(decryptedMessages);
+      } catch (error) {
+        console.error("Failed to load encrypted conversation:", error);
+        showToast(error instanceof Error ? error.message : "Could not load this conversation");
       }
     };
-
-    fetchData();
+    void fetchData();
+    return () => {
+      cancelled = true;
+      attachmentUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      attachmentUrlsRef.current = [];
+    };
   }, [id]);
 
-  // Setup socket
+  // Setup authenticated socket
   useEffect(() => {
-    socketRef.current = io(import.meta.env.VITE_SOCKET_URL || "http://localhost:4010", {
+    if (!myself || !user || !identity) return;
+    const context = directMessageContext(myself._id, user._id);
+    const decryptIncoming = async (message: IMessage) => {
+      try {
+        const content = await decryptMessage(message, myself._id, identity, context);
+        if (content.attachment) attachmentUrlsRef.current.push(content.attachment);
+        setMessages((previous) =>
+          previous.some((item) => item._id === message._id)
+            ? previous.map((item) => item._id === message._id ? { ...message, ...content } : item)
+            : [...previous, { ...message, ...content }],
+        );
+      } catch (error) {
+        console.error("Could not decrypt realtime message:", error);
+        setMessages((previous) => [
+          ...previous,
+          {
+            ...message,
+            text: "Unable to decrypt this message on this device.",
+            decryptionError: "No valid encryption key is available on this device.",
+          },
+        ]);
+      }
+    };
+    const socket = io(import.meta.env.VITE_SOCKET_URL || "http://localhost:4010", {
       transports: ["websocket"],
-      withCredentials: true
+      withCredentials: true,
+      auth: { token: localStorage.getItem("token") },
     });
-
-    const socket = socketRef.current;
-
-    socket.on("receive_message", (msg: IMessage) => setMessages(prev => [...prev, msg]));
-    socket.on("message_sent", (msg: IMessage) => setMessages(prev => [...prev, msg]));
+    socketRef.current = socket;
+    const handleMessageRequest = (request: {
+      requestId: string;
+      requester: string;
+      recipient: string;
+      status: "pending";
+      message: IMessage;
+    }) => {
+      const isThisConversation =
+        (request.requester === myself._id && request.recipient === user._id) ||
+        (request.requester === user._id && request.recipient === myself._id);
+      if (!isThisConversation) return;
+      setConversation({
+        _id: request.requestId,
+        requester: request.requester,
+        recipient: request.recipient,
+        status: request.status,
+      });
+      void decryptIncoming(request.message);
+    };
+    socket.on("message_request_received", handleMessageRequest);
+    socket.on("message_request_sent", handleMessageRequest);
+    socket.on("message_request_resolved", (result: {
+      requestId: string;
+      requester: string;
+      recipient: string;
+      status: "accepted" | "rejected";
+    }) => {
+      const isThisConversation =
+        (result.requester === myself._id && result.recipient === user._id) ||
+        (result.requester === user._id && result.recipient === myself._id);
+      if (!isThisConversation) return;
+      setRequestActionPending(false);
+      setConversation({
+        _id: result.requestId,
+        requester: result.requester,
+        recipient: result.recipient,
+        status: result.status,
+      });
+      if (result.status === "rejected") setMessages([]);
+      showToast(result.status === "accepted" ? "Message request accepted" : "Message request declined");
+    });
+    const isThisConversationMessage = (message: IMessage) =>
+      (message.from === myself._id && message.to === user._id) ||
+      (message.from === user._id && message.to === myself._id);
+    socket.on("receive_message", (message: IMessage) => {
+      if (isThisConversationMessage(message)) void decryptIncoming(message);
+    });
+    socket.on("message_sent", (message: IMessage) => {
+      if (isThisConversationMessage(message)) void decryptIncoming(message);
+    });
     socket.on("receive_message_error", (err: { error: string }) => setBlockedError(err.error));
     socket.on("message_deleted", (msgId: string) => setMessages(prev => prev.filter(m => m._id !== msgId)));
-    socket.on("message_edited", (data: IMessage) =>
-      setMessages(prev => prev.map(m => (m._id === data._id ? { ...m, text: data.text } : m)))
-    );
+    socket.on("message_edited", (data: IMessage) => {
+      if (isThisConversationMessage(data)) void decryptIncoming(data);
+    });
     socket.on("message_read", (data: { messageIds: string[] }) =>
       setMessages(prev => prev.map(m => (data.messageIds.includes(m._id) ? { ...m, read: true } : m)))
     );
+    socket.on("socket_error", (data: { error: string }) => {
+      setRequestActionPending(false);
+      showToast(data.error);
+    });
+    socket.on("message_error", (data: { error: string }) => showToast(data.error));
+    socket.on("connect_error", (error) => showToast(error.message));
 
     return () => {
       socket.disconnect();
+      socketRef.current = null;
     };
-  }, []);
+  }, [myself, user, identity]);
 
-  // Join user room
   useEffect(() => {
-    if (myself?._id) socketRef.current?.emit("join", myself._id);
-  }, [myself]);
+    if (!myself || !socketRef.current || conversation?.status === "pending" || conversation?.status === "rejected") return;
+    const unreadIds = messages
+      .filter((message) => message.to === myself._id && !message.read)
+      .map((message) => message._id);
+    if (!unreadIds.length) return;
+    socketRef.current.emit("message_read", { messageIds: unreadIds });
+    setMessages((previous) =>
+      previous.map((message) =>
+        unreadIds.includes(message._id) ? { ...message, read: true } : message,
+      ),
+    );
+  }, [messages, myself, conversation?.status]);
 
   // Scroll to bottom
   useEffect(() => {
@@ -119,38 +243,55 @@ export default function ChatPage() {
   // Send message
   const sendMessage = async () => {
     if (!text.trim() && !attachment) return;
-    if (!user?._id || !myself?._id) return;
-
-    let attachmentUrl: string | undefined = undefined;
-
-    if (attachment) {
-      const formData = new FormData();
-      formData.append("attachment", attachment);
-      try {
-        const res = await Axios.patch("/chats/upload", formData);
-        attachmentUrl = import.meta.env.VITE_BASE + res.data.url;
-      } catch {
-        showToast("Failed to upload the file");
-        return;
+    if (!user?._id || !myself?._id || !identity) return;
+    try {
+      const encrypted = await encryptMessage(
+        text.trim(),
+        attachment,
+        [
+          { userId: myself._id, devices: myself.encryptionDevices || [] },
+          { userId: user._id, devices: user.encryptionDevices || [] },
+        ],
+        identity,
+        directMessageContext(myself._id, user._id),
+      );
+      let attachmentPath = "";
+      if (encrypted.encryptedAttachment) {
+        const formData = new FormData();
+        formData.append(
+          "attachment",
+          new Blob([encrypted.encryptedAttachment], { type: "application/octet-stream" }),
+          "encrypted-attachment.bin",
+        );
+        const response = await Axios.patch("/chats/upload", formData);
+        attachmentPath = response.data.url;
       }
+      socketRef.current?.emit("send_message", {
+        to: user._id,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        encryptedKeys: encrypted.encryptedKeys,
+        attachment: attachmentPath,
+        attachmentIv: encrypted.attachmentIv || "",
+      });
+      setText("");
+      setAttachment(null);
+    } catch (error) {
+      console.error("Could not encrypt or send message:", error);
+      showToast(error instanceof Error ? error.message : "Could not send encrypted message");
     }
-
-    emitMessage(attachmentUrl);
   };
 
-  const emitMessage = (attachmentUrl?: string) => {
-    const newMsg = {
-      from: myself!._id,
-      to: user!._id,
-      text: text.trim(),
-      attachment: attachmentUrl,
-      createdAt: new Date().toISOString(),
-      read: false
-    };
-
-    socketRef.current?.emit("send_message", newMsg);
-    setText("");
-    setAttachment(null);
+  const resolveRequest = (action: "accept" | "reject") => {
+    if (!conversation?._id || !socketRef.current?.connected) {
+      showToast("Connecting securely. Please try again.");
+      return;
+    }
+    setRequestActionPending(true);
+    socketRef.current.emit(
+      action === "accept" ? "accept_message_request" : "reject_message_request",
+      { requestId: conversation._id },
+    );
   };
 
   const handleDelete = (msgId: string) => {
@@ -166,22 +307,32 @@ export default function ChatPage() {
     const msg = messages.find(m => m._id === msgId);
     if (!msg) return;
     setEditingMsgId(msgId);
-    setText(msg.text);
+    setText(msg.text || "");
   };
 
-  const saveEdit = () => {
+  const saveEdit = async () => {
     if (!editingMsgId) return;
     const msg = messages.find(m => m._id === editingMsgId);
-    if (!msg) return;
-    socketRef.current?.emit("edit_message", { ...msg, text });
-    setMessages(prev => prev.map(m => (m._id === editingMsgId ? { ...m, text } : m)));
-    setEditingMsgId(null);
-    setText("");
+    if (!msg || !myself || !user || !identity) return;
+    try {
+      const encrypted = await reencryptMessageText(
+        msg,
+        myself._id,
+        identity,
+        text,
+        directMessageContext(myself._id, user._id),
+      );
+      socketRef.current?.emit("edit_message", { _id: msg._id, ...encrypted });
+      setEditingMsgId(null);
+      setText("");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not edit encrypted message");
+    }
   };
 
   const handleCopy = async (msgId: string) => {
     const msg = messages.find(m => m._id === msgId);
-    if (!msg?.text) return;
+    if (!msg?.text || msg.decryptionError) return;
     await navigator.clipboard.writeText(msg.text);
     showToast("Copied to clipboard");
     setContextMenu(null);
@@ -207,9 +358,46 @@ export default function ChatPage() {
         />
         <div>
           <h2 className="font-bold text-lg">{user?.name} {user?.surname}</h2>
-          <span className="text-sm text-green-200">@{user?.login}</span>
+          <span className="flex items-center gap-1 text-sm text-green-100">
+            <LockKeyhole size={13} /> End-to-end encrypted
+          </span>
         </div>
       </div>
+
+      {conversation?.status === "pending" && (
+        <div className="z-10 border-b border-emerald-200 bg-white/90 px-5 py-4 text-center shadow-sm">
+          {conversation.requester === myself?._id ? (
+            <p className="text-sm text-gray-700">
+              Message request sent. You can chat after {user?.name} accepts.
+            </p>
+          ) : (
+            <div className="mx-auto flex max-w-xl flex-col items-center gap-3 sm:flex-row sm:justify-between">
+              <p className="text-sm text-gray-700">{user?.name} wants to message you.</p>
+              <div className="flex gap-2">
+                <button
+                  disabled={requestActionPending}
+                  onClick={() => resolveRequest("accept")}
+                  className="inline-flex items-center gap-2 rounded-full bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <Check size={16} /> Accept
+                </button>
+                <button
+                  disabled={requestActionPending}
+                  onClick={() => resolveRequest("reject")}
+                  className="rounded-full bg-gray-200 px-4 py-2 text-sm font-semibold text-gray-700 transition hover:bg-red-100 hover:text-red-700 disabled:opacity-50"
+                >
+                  Decline
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {conversation?.status === "rejected" && (
+        <div className="z-10 border-b border-red-200 bg-red-50 px-5 py-3 text-center text-sm text-red-700">
+          This message request was declined. You can’t send messages in this conversation.
+        </div>
+      )}
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-6 space-y-5">
@@ -222,7 +410,9 @@ export default function ChatPage() {
               onContextMenu={e => {
                 e.preventDefault();
                 e.stopPropagation();
-                if (mine) setContextMenu({ id: msg._id, x: e.clientX, y: e.clientY });
+                if (mine && conversation?.status !== "pending" && conversation?.status !== "rejected") {
+                  setContextMenu({ id: msg._id, x: e.clientX, y: e.clientY });
+                }
               }}
             >
               {!mine && (
@@ -244,9 +434,14 @@ export default function ChatPage() {
                     : "bg-white/80 text-gray-900 backdrop-blur-md rounded-bl-none hover:scale-[1.05]"
                   }`}
               >
-                <p>{msg.text}</p>
-                {msg.attachment && (
-                  <img src={msg.attachment} alt="attachment" className="mt-3 w-56 h-56 object-cover rounded-lg shadow-md" />
+                <p>{msg.decryptionError || msg.text}</p>
+                {msg.attachment && !msg.decryptionError && msg.attachmentType?.startsWith("image/") && (
+                  <img src={msg.attachment} alt={msg.attachmentName || "Encrypted attachment"} className="mt-3 w-56 h-56 object-cover rounded-lg shadow-md" />
+                )}
+                {msg.attachment && !msg.decryptionError && !msg.attachmentType?.startsWith("image/") && (
+                  <a href={msg.attachment} download={msg.attachmentName || "attachment"} className="mt-3 block text-sm underline">
+                    Download {msg.attachmentName || "attachment"}
+                  </a>
                 )}
                 {mine && <span className="absolute bottom-1 right-3 text-xs text-white/80">{msg.read ? "Seen" : "Sent"}</span>}
               </motion.div>
@@ -266,6 +461,7 @@ export default function ChatPage() {
       </div>
 
       {/* Input */}
+      {conversation?.status !== "pending" && conversation?.status !== "rejected" && (
       <div className="p-4 flex flex-col gap-2 border-t border-green-300 bg-white/80 shadow-inner backdrop-blur-lg rounded-t-xl">
         {attachment && (
           <div className="flex items-center justify-between bg-white/90 rounded-xl p-2 shadow-md">
@@ -282,6 +478,7 @@ export default function ChatPage() {
           <input type="file" ref={fileInputRef} className="hidden" onChange={handleAttachmentChange} />
           <input
             type="text"
+            maxLength={12000}
             placeholder="Type a message..."
             value={text}
             onChange={e => setText(e.target.value)}
@@ -293,6 +490,7 @@ export default function ChatPage() {
           </button>
         </div>
       </div>
+      )}
 
       {/* Context Menu */}
       <AnimatePresence>

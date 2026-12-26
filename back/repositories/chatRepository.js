@@ -5,17 +5,26 @@ class ChatRepository {
   findConversation(myId, peerId) {
     return Message.find({
       $or: [{ from: myId, to: peerId }, { from: peerId, to: myId }],
-    }).sort({ createdAt: 1 })
+    }).sort({ createdAt: 1, _id: 1 })
   }
 
-  markConversationRead(myId, peerId) {
-    return Message.updateMany({ to: myId, from: peerId, read: false }, { read: true })
-  }
-
-  async findChats(userId) {
+  async findChats(userId, acceptedConversationIds = []) {
+    const userObjectId = new mongoose.Types.ObjectId(userId)
     const chats = await Message.aggregate([
-      { $match: { $or: [{ from: userId }, { to: userId }] } },
-      { $sort: { createdAt: -1 } },
+      {
+        $match: {
+          $and: [
+            { $or: [{ from: userObjectId }, { to: userObjectId }] },
+            {
+              $or: [
+                { conversationId: { $exists: false } },
+                { conversationId: { $in: acceptedConversationIds } },
+              ],
+            },
+          ],
+        },
+      },
+      { $sort: { createdAt: -1, _id: -1 } },
       {
         $group: {
           _id: {
@@ -40,6 +49,15 @@ class ChatRepository {
     return chats
   }
 
+  hasConversation(firstId, secondId) {
+    return Message.exists({
+      $or: [
+        { from: firstId, to: secondId },
+        { from: secondId, to: firstId },
+      ],
+    })
+  }
+
   create(data) {
     return Message.create(data)
   }
@@ -52,12 +70,38 @@ class ChatRepository {
     return Message.findByIdAndDelete(id)
   }
 
-  updateById(id, update) {
-    return Message.findByIdAndUpdate(id, update, { new: true })
+  updateById(id, from, update) {
+    return Message.findOneAndUpdate({ _id: id, from }, update, { new: true })
   }
 
-  updateMany(filter, update) {
-    return Message.updateMany(filter, update)
+  async deleteOwnedMessage(id, from) {
+    return Message.findOneAndDelete({ _id: id, from })
+  }
+
+  async markRead(messageIds, recipientId, acceptedConversationIds = []) {
+    const visibleConversation = {
+      $or: [
+        { conversationId: { $exists: false } },
+        { conversationId: { $in: acceptedConversationIds } },
+      ],
+    }
+    const messages = await Message.find({
+      _id: { $in: messageIds },
+      to: recipientId,
+      read: false,
+      ...visibleConversation,
+    }).select("_id from")
+    if (messages.length) {
+      await Message.updateMany(
+        {
+          _id: { $in: messages.map((message) => message._id) },
+          to: recipientId,
+          ...visibleConversation,
+        },
+        { read: true }
+      )
+    }
+    return messages
   }
 
   deleteConversation(myId, peerId) {

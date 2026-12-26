@@ -26,6 +26,8 @@ userRouter.get("/users", authMiddlware, userController.getUsers)
 accountRouter.patch('/upload', authMiddlware, upload.single("picture"), accountController.uploadPic)
 accountRouter.get('/search/:text', authMiddlware, accountController.searchText)
 accountRouter.get('/me', authMiddlware, accountController.getMyAccount)
+accountRouter.post('/encryption-devices', authMiddlware, accountController.registerEncryptionDevice)
+accountRouter.delete('/encryption-devices/:deviceId', authMiddlware, accountController.removeEncryptionDevice)
 accountRouter.get('/:id', authMiddlware, accountController.getAccountById)
 accountRouter.patch('/update-password', authMiddlware, accountController.updatePassword)
 accountRouter.patch('/update-username', authMiddlware, accountController.updateLogin)
@@ -37,6 +39,7 @@ accountRouter.delete('/unblock/:id', authMiddlware, accountController.unBlockUse
 //accountRouter
 ///////////////////////////////////////////////////////////////////////////
 //chatRouter
+chatRouter.get('/requests', authMiddlware, chatController.getRequests)
 chatRouter.get('/:id', authMiddlware, chatController.getChatWithUser)
 chatRouter.get('/', authMiddlware, chatController.getChats)
 chatRouter.patch("/upload", authMiddlware, upload.single("attachment"), chatController.upload)

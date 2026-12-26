@@ -4,6 +4,7 @@ const express = require("express")
 const cors = require("cors")
 const path = require("path")
 const { connect } = require("./db/db")
+const { purgePlaintextMessageHistory } = require("./db/encryptionMigration")
 const { userRouter, accountRouter, chatRouter, groupsRouter } = require("./routes/routes")
 
 const app = express()
@@ -29,6 +30,7 @@ app.use((error, req, res, next) => {
 
 const start = async () => {
   await connect()
+  await purgePlaintextMessageHistory()
   const port = Number(process.env.API_PORT || 4002)
   app.listen(port, "0.0.0.0", () => {
     console.log(`API server running on port ${port}`)

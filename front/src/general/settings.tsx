@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
+import { ShieldCheck } from "lucide-react";
 import { Axios } from "../api/api";
 import { useOutletContext } from "react-router-dom";
 import type { IOutletContext } from "../lib/types";
+import { getCurrentEncryptionDeviceId } from "../lib/encryption";
 
 export default function SettingsPage() {
   const [username, setUsername] = useState("");
@@ -13,8 +15,13 @@ export default function SettingsPage() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
+  const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
 
   const { user, setUser } = useOutletContext<IOutletContext>();
+
+  useEffect(() => {
+    setCurrentDeviceId(getCurrentEncryptionDeviceId(user._id));
+  }, [user._id]);
 
   // 🟢 UPDATE USERNAME
   const handleUpdateUsername = async () => {
@@ -76,6 +83,21 @@ export default function SettingsPage() {
     }
   };
 
+  const revokeEncryptionDevice = async (deviceId: string) => {
+    if (!window.confirm("Revoke this device from receiving future encrypted messages?")) return;
+    try {
+      await Axios.delete(`/account/encryption-devices/${encodeURIComponent(deviceId)}`);
+      setUser({
+        ...user,
+        encryptionDevices: user.encryptionDevices?.filter((device) => device.deviceId !== deviceId),
+      });
+      setMessage("Device revoked. This cannot remove messages already decrypted on that device.");
+    } catch (error) {
+      console.error("Failed to revoke encryption device:", error);
+      setMessage("Could not revoke this encryption device.");
+    }
+  };
+
   return (
     <div className="min-h-screen w-full bg-gradient-to-br from-emerald-200 via-teal-100 to-emerald-300 flex flex-col items-center justify-start relative overflow-hidden">
       {/* Floating lights */}
@@ -101,7 +123,7 @@ export default function SettingsPage() {
       </motion.h1>
 
       {/* Cards */}
-      <div className="grid md:grid-cols-3 gap-10 w-full max-w-6xl px-8 pb-24">
+      <div className="grid md:grid-cols-2 xl:grid-cols-4 gap-10 w-full max-w-7xl px-8 pb-24">
         {/* Username Card */}
         <AnimatedCard title="Change Username">
           <AnimatedInput
@@ -160,6 +182,46 @@ export default function SettingsPage() {
             onClick={handleUpdatePassword}
             disabled={loading}
           />
+        </AnimatedCard>
+
+        <AnimatedCard title="Encryption Devices">
+          <p className="text-sm leading-6 text-gray-700">
+            Each device has its own private key. Revoking a device stops future messages from being encrypted for it; it cannot erase messages already received.
+          </p>
+          <div className="space-y-3">
+            {(user.encryptionDevices || []).map((device) => {
+              const isCurrentDevice = device.deviceId === currentDeviceId;
+              return (
+                <div key={device.deviceId} className="flex items-center justify-between gap-3 rounded-xl bg-white/55 p-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <ShieldCheck size={18} className="shrink-0 text-emerald-700" />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-gray-800">
+                        {isCurrentDevice ? "This device" : `Device ${device.deviceId.slice(0, 8)}`}
+                      </p>
+                      {device.createdAt && (
+                        <p className="text-xs text-gray-500">
+                          Added {new Date(device.createdAt).toLocaleDateString()}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  {!isCurrentDevice && (
+                    <button
+                      type="button"
+                      onClick={() => void revokeEncryptionDevice(device.deviceId)}
+                      className="shrink-0 text-xs font-semibold text-red-700 hover:underline"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {!user.encryptionDevices?.length && (
+              <p className="text-sm text-gray-600">No encryption device is registered yet.</p>
+            )}
+          </div>
         </AnimatedCard>
       </div>
 

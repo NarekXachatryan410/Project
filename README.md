@@ -107,3 +107,15 @@ The project includes Docker configuration for MongoDB, the REST API, the Socket.
 Frontend: `http://localhost:5173`
 REST API: `http://localhost:4002`
 Socket.IO: `http://localhost:4010`
+
+## End-to-end encrypted messaging
+
+Direct and group message bodies and attachments are encrypted in the browser with AES-256-GCM. Each random message key is wrapped with RSA-OAEP for every registered participant device. The API and database receive ciphertext only. Socket.IO connections require a verified JWT, direct message operations are scoped to the authenticated sender/recipient, and group APIs and rooms require membership.
+
+A new direct conversation starts with an encrypted message request. The recipient can accept or decline it; only an accepted request opens the conversation for further messages, and a declined conversation remains closed. Pending and declined outgoing requests are visible in the Requests inbox, while accepted conversations appear in chat history with the latest message from either participant.
+
+On the first authenticated visit, the browser creates a non-extractable private key and stores it in IndexedDB. The server stores only its public key. Clearing browser storage or losing a device can make messages encrypted for that device permanently unreadable. Up to five devices can be registered per account; revocation prevents future messages from being addressed to that device but cannot erase messages it already received.
+
+Starting the API after this update removes legacy plaintext message records and legacy `attachment-*` uploads. Back up anything you need before starting the updated API; this cleanup cannot be undone.
+
+This protects message content from other users and database-only exposure, but the server still controls public-key distribution and the browser code. It also retains conversation metadata such as participants and timestamps. Use HTTPS in production; do not treat this implementation as protection against a compromised server, compromised account, or malicious browser script.

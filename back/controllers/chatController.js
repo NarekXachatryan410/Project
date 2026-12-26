@@ -12,13 +12,18 @@ const handle = (handler) => async (req, res, next) => {
 
 class ChatController {
   getChatWithUser = handle(async (req, res) => {
-    const messages = await chatService.getConversation(req.user.id, req.params.id)
-    res.status(200).send({ messages })
+    const conversation = await chatService.getConversation(req.user.id, req.params.id)
+    res.status(200).send(conversation)
   })
 
   getChats = handle(async (req, res) => {
     const chats = await chatService.getChats(req.user.id)
     res.status(200).send({ chats, currentUserId: req.user.id })
+  })
+
+  getRequests = handle(async (req, res) => {
+    const requests = await chatService.getRequests(req.user.id)
+    res.status(200).send({ requests, currentUserId: req.user.id })
   })
 
   upload(req, res) {

@@ -3,12 +3,15 @@ import { useEffect, useState } from "react";
 import { Outlet, NavLink, Navigate } from "react-router-dom";
 import { MessageCircle, Search, Settings, User, Users } from "lucide-react";
 import { motion } from "framer-motion";
+import { isAxiosError } from "axios";
 import { Axios } from "../api/api";
 import type { IUser } from "../lib/types";
+import { initializeEncryptionDevice } from "../lib/encryption";
 
 export default function Layout() {
   const [user, setUser] = useState<IUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const [encryptionError, setEncryptionError] = useState("");
 
   const navItems = [
     { id: "1", name: "Profile", to: "/profile", icon: <User className="w-5 h-5 mr-3" /> },
@@ -25,10 +28,34 @@ export default function Layout() {
       return;
     }
 
-    Axios.get("/verify", { headers: { authorization: `Bearer ${token}` } })
-      .then((res) => setUser(res.data.payload))
-      .catch(() => localStorage.removeItem("token"))
-      .finally(() => setLoading(false));
+    const initialize = async () => {
+      try {
+        await Axios.get("/verify", { headers: { authorization: `Bearer ${token}` } });
+        const account = await Axios.get("/account/me");
+        const verifiedUser = account.data.user as IUser;
+        setUser(verifiedUser);
+        try {
+          await initializeEncryptionDevice(verifiedUser._id);
+          const updatedAccount = await Axios.get("/account/me");
+          setUser(updatedAccount.data.user as IUser);
+        } catch (error) {
+          setEncryptionError(
+            error instanceof Error ? error.message : "Could not initialize secure messaging.",
+          );
+        }
+      } catch (error) {
+        if (isAxiosError(error) && error.response?.status === 401) {
+          localStorage.removeItem("token");
+        } else {
+          setEncryptionError(
+            error instanceof Error ? error.message : "Could not initialize secure messaging.",
+          );
+        }
+      } finally {
+        setLoading(false);
+      }
+    };
+    void initialize();
   }, []);
 
   if (loading)
@@ -93,6 +120,11 @@ export default function Layout() {
         transition={{ delay: 0.3 }}
         className="flex-1 overflow-y-auto rounded-l-3xl"
       >
+        {encryptionError && (
+          <div role="alert" className="mx-6 mt-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            Secure messaging could not be initialized: {encryptionError}
+          </div>
+        )}
         {/* Inner content padding added inside, not on scrollable container */}
         <div className="min-h-full">
           <Outlet context={{ user, setUser }} />

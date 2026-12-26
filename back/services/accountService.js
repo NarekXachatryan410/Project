@@ -1,4 +1,5 @@
 const bcrypt = require("bcrypt")
+const { createPublicKey } = require("crypto")
 const userRepository = require("../repositories/userRepository")
 const blockRepository = require("../repositories/blockRepository")
 const { HttpError } = require("./authService")
@@ -25,9 +26,55 @@ class AccountService {
     return userRepository.findById(id)
   }
 
+  async registerEncryptionDevice(userId, deviceId, publicKey) {
+    if (
+      typeof deviceId !== "string" ||
+      !/^[A-Za-z0-9_-]{16,64}$/.test(deviceId) ||
+      typeof publicKey !== "string" ||
+      publicKey.length > 4096
+    ) {
+      throw new HttpError(400, "Invalid encryption device")
+    }
+
+    let importedKey
+    try {
+      importedKey = createPublicKey({
+        key: Buffer.from(publicKey, "base64"),
+        format: "der",
+        type: "spki",
+      })
+    } catch {
+      throw new HttpError(400, "Invalid encryption public key")
+    }
+
+    if (
+      importedKey.asymmetricKeyType !== "rsa" ||
+      (importedKey.asymmetricKeyDetails?.modulusLength || 0) < 2048
+    ) {
+      throw new HttpError(400, "Encryption keys must be RSA 2048-bit or stronger")
+    }
+
+    const result = await userRepository.registerEncryptionDevice(
+      userId,
+      deviceId,
+      publicKey,
+      5
+    )
+    if (result.missingUser) throw new HttpError(404, "User not found")
+    if (result.keyConflict) throw new HttpError(409, "Encryption device key conflict")
+    if (result.limitReached) throw new HttpError(409, "Maximum number of encryption devices reached")
+  }
+
+  async removeEncryptionDevice(userId, deviceId) {
+    if (typeof deviceId !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(deviceId)) {
+      throw new HttpError(400, "Invalid encryption device")
+    }
+    await userRepository.removeEncryptionDevice(userId, deviceId)
+  }
+
   async updatePassword(id, currentPassword, newPassword) {
     if (!currentPassword || !newPassword) throw new HttpError(400, "Please fill all the fields")
-    const user = await userRepository.findById(id)
+    const user = await userRepository.findByIdWithPassword(id)
     if (!user || !(await bcrypt.compare(currentPassword, user.password))) {
       throw new HttpError(400, "Incorrect password")
     }

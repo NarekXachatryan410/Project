@@ -156,7 +156,7 @@ export default function LoginPage() {
         >
           Don’t have an account?{" "}
           <Link
-            to="/"
+            to="/signup"
             className="text-green-600 font-semibold hover:underline hover:text-green-700 transition"
           >
             Sign Up

@@ -17,9 +17,15 @@ import ChatPage from './general/chat.tsx'
 import ChatsPage from './general/chats.tsx'
 import GroupPage from './general/group.tsx'
 import { PublicRoute } from './PublicRoute.tsx'
+import LandingPage from './landing/LandingPage.tsx'
 
 const router = createBrowserRouter([
   {path: '/', element: 
+    <PublicRoute>
+      <LandingPage/>
+    </PublicRoute>
+  },
+  {path: '/signup', element:
     <PublicRoute>
       <SignupPage/>
     </PublicRoute>

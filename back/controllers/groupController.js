@@ -21,7 +21,7 @@ class GroupController {
   })
 
   getGroupById = handle(async (req, res) => {
-    res.status(200).send({ group: await groupService.getById(req.params.id) })
+    res.status(200).send({ group: await groupService.getById(req.params.id, req.user.id) })
   })
 
   upload(req, res) {
@@ -29,7 +29,7 @@ class GroupController {
   }
 
   getGroupMessagesById = handle(async (req, res) => {
-    res.status(200).send({ messages: await groupService.getMessages(req.params.id) })
+    res.status(200).send({ messages: await groupService.getMessages(req.params.id, req.user.id) })
   })
 
   exit = handle(async (req, res) => {
