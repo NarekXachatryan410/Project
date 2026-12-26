@@ -1,129 +1,142 @@
-# 📱 WhatsApp Clone – Real-Time Chat Application (MERN + Socket.io)
+# WhatsApp Clone
 
-A full-stack real-time messaging application inspired by WhatsApp.  
-Supports **secure authentication, email verification, private 1-to-1 chats, and group chats** with live message updates.
+A full-stack real-time messaging application built with React, Express, MongoDB, and Socket.IO. It includes email-verified accounts, direct and group chats, end-to-end encrypted messages, encrypted voice messages, reactions, and replies.
 
----
+## Features
 
-## 🚀 Features
+- User registration, email verification, and authentication
+- Direct message requests that recipients can accept or decline
+- Real-time direct and group messaging
+- Browser-side end-to-end encryption for message content and attachments
+- Encrypted voice messages, message reactions, and quoted replies
+- Persistent chat history and group membership checks
 
-### 🔐 Authentication & Security
-- User registration & login  
-- Email verification  
-- JWT authentication  
-- Protected routes  
+## Requirements
 
-### 💬 Messaging System
-- **Two-way private chats** (1:1)  
-- **Group chats**  
-- Real-time messaging via Socket.io  
-- Encrypted voice messages
-- Emoji reactions and quoted replies
-- Online/offline status (optional)  
+For the recommended Docker setup:
 
-### 📡 Real-Time Features
-- Socket.io for live message updates  
-- Instant chat list updates  
-- Real-time notifications  
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine)
+- Docker Compose v2 (`docker compose`)
+- A Gmail account configured for an app password, for account verification emails
 
-### 🗄️ Backend Logic
-- Node.js + Express  
-- MongoDB database with Mongoose  
-- Models: Users, Conversations, Messages  
-- REST API for CRUD operations  
+For running the frontend and backend directly on your computer, you also need Node.js 20 or later and npm.
 
-### 🖥️ Frontend
-- React  
-- Chat interface with real-time updates  
+## Quick start with Docker
 
----
+1. Clone the repository and enter the project directory:
 
-## 🛠️ Tech Stack
-
-### **Frontend**
-- React  
-- Axios  
-- Socket.io-client  
-- CSS / Tailwind / styled-components  
-
-### **Backend**
-- Node.js + Express  
-- Socket.io  
-- JWT authentication  
-- Nodemailer for email verification  
-
-### **Database**
-- MongoDB (with Mongoose)
-
----
-
-## 📦 Installation & Setup
-
-### **1. Clone the repository**
-```bash
-git clone https://github.com/NarekXachatryan410/Project.git
-cd whatsapp-clone
-
-
-### **2. Install Dependencies**
-```bash
-Backend:
-  npm install
-  npm run socket
-  npm run dev
-Frontend
-  npm install
-  npm run dev
-
-### **3. File structure**
-/backend
-  /controllers
-  /db
-  /middlewares
-  /models
-  /routes
-  /schemas
-  /socket-connection
-  index.js
-
-/frontend
-  /src
-    /api
-    /auth
-    /general
-    /lib
-    /modals
-    main.tsx
-
-## Docker
-
-The project includes Docker configuration for MongoDB, the REST API, the Socket.IO server, and the frontend.
-
-1. Copy `back/.env.example` to `back/.env` and configure the JWT and email values.
-2. Start the stack:
    ```bash
-   docker compose up --build
+   git clone https://github.com/NarekXachatryan410/Project.git
+   cd Project
    ```
-3. Open `http://localhost:5173`.
 
-Frontend: `http://localhost:5173`
-REST API: `http://localhost:4002`
-Socket.IO: `http://localhost:4010`
+2. Create the backend environment file:
 
-## End-to-end encrypted messaging
+   ```bash
+   cp back/.env.example back/.env
+   ```
 
-Direct and group message bodies and attachments are encrypted in the browser with AES-256-GCM. Each random message key is wrapped with RSA-OAEP for every registered participant device. The API and database receive ciphertext only. Socket.IO connections require a verified JWT, direct message operations are scoped to the authenticated sender/recipient, and group APIs and rooms require membership.
+3. Edit `back/.env`:
 
-A new direct conversation starts with an encrypted message request. The recipient can accept or decline it; only an accepted request opens the conversation for further messages, and a declined conversation remains closed. Pending and declined outgoing requests are visible in the Requests inbox, while accepted conversations appear in chat history with the latest message from either participant.
+   - Set `JWT_SECRET` to a new, long random value. You can generate one with `openssl rand -hex 32`.
+   - Set `MY_EMAIL` to the Gmail address that will send verification emails.
+   - Set `PASSWORD_TOKEN` to a Google App Password for that account, not its regular password. Google requires 2-Step Verification to create an app password.
+   - Keep the local development origins and `NODE_ENV=development` for local Docker use.
 
-On the first authenticated visit, the browser creates a non-extractable private key and stores it in IndexedDB. The server stores only its public key. Clearing browser storage or losing a device can make messages encrypted for that device permanently unreadable. Up to five devices can be registered per account; revocation prevents future messages from being addressed to that device but cannot erase messages it already received.
+   Email credentials are required to register and verify an account. Never commit `back/.env` or share its secrets.
 
-Starting the API after this update removes legacy plaintext message records and legacy `attachment-*` uploads. Back up anything you need before starting the updated API; this cleanup cannot be undone.
+4. Build and start the services:
 
-This protects message content from other users and database-only exposure, but the server still controls public-key distribution and the browser code. It also retains conversation metadata such as participants and timestamps. Use HTTPS in production; do not treat this implementation as protection against a compromised server, compromised account, or malicious browser script.
+   ```bash
+   docker compose up --build -d
+   ```
 
-### Voice messages, reactions, and replies
+5. Open [http://localhost:5173](http://localhost:5173), register, and follow the verification link sent to your email.
 
-Voice recordings are encrypted in the browser before upload. Only encrypted bytes are stored, and voice downloads require authentication plus direct-conversation participation or current group membership. The development Compose stack uses private local storage in the API container's persistent `api_uploads` volume; local disk storage is disabled unless `NODE_ENV=development`. Configure a production storage provider before enabling voice messages in production. Uploads are limited to 5 MB and 5 minutes, and abandoned uploads are expired and cleaned up.
+The stack includes MongoDB, the REST API, the Socket.IO server, and the frontend. The API is available at `http://localhost:4002` and Socket.IO at `http://localhost:4010`. To check service status and API health:
 
-Reactions are stored on each message and can be toggled by conversation participants or group members. Reply sender/type/duration metadata is returned by the API and Socket.IO; text snippets stay inside the end-to-end encrypted message body and are shown after client decryption. Message type, audio URL, duration, reply target, and reactions are backward-compatible Mongoose schema additions; no destructive database migration is required.
+```bash
+docker compose ps
+curl http://localhost:4002/health
+```
+
+View service logs with:
+
+```bash
+docker compose logs -f
+```
+
+Stop the services without deleting saved data:
+
+```bash
+docker compose down
+```
+
+MongoDB and uploaded files are stored in Docker volumes and survive a normal stop. **`docker compose down -v` deletes those volumes and permanently removes the local database and uploads.**
+
+## Run in local development mode
+
+This option runs MongoDB in Docker and the API, Socket.IO server, and Vite frontend as local Node processes.
+
+1. Complete steps 1–3 in [Quick start with Docker](#quick-start-with-docker) to create and configure `back/.env`.
+2. In `back/.env`, set `DATABASE=mongodb://localhost:27017/whatsapp_clone` and `SOCKET_SERVER_URL=http://localhost:4010`. Keep `NODE_ENV=development`.
+3. Create the frontend environment file:
+
+   ```bash
+   cp front/.env.example front/.env
+   ```
+
+4. Start MongoDB:
+
+   ```bash
+   docker compose up -d mongo
+   ```
+
+5. Install dependencies:
+
+   ```bash
+   cd back
+   npm install
+   cd ../front
+   npm ci
+   cd ..
+   ```
+
+6. Start each process in a separate terminal from the project root:
+
+   ```bash
+   cd back && npm run dev
+   ```
+
+   ```bash
+   cd back && npm run socket
+   ```
+
+   ```bash
+   cd front && npm run dev
+   ```
+
+   Vite serves the frontend at `http://localhost:5173`. The backend and Socket.IO URLs are configured in `front/.env`.
+
+## Important data and security notes
+
+- On startup, the API permanently removes legacy plaintext messages and old `attachment-*` files. Back up any data you need before running this version against an existing database.
+- Browser encryption keys are stored in IndexedDB. Clearing browser storage or losing a device can make messages encrypted for that device unreadable.
+- Voice recordings are encrypted in the browser before upload. Local file storage is enabled only in development. Configure a production storage provider before enabling voice messaging in production.
+- The sample environment values are for local development only. For deployment, use HTTPS, unique secrets, production-grade email and storage configuration, and appropriately restricted CORS origins.
+
+## Troubleshooting
+
+- **A port is already in use:** stop the other process or change the published ports in `docker-compose.yml` and the corresponding frontend URLs.
+- **Verification email is not sent:** check `MY_EMAIL` and `PASSWORD_TOKEN` in `back/.env`; use a Google App Password, and inspect logs with `docker compose logs -f api`.
+- **A service does not start:** inspect `docker compose ps` and `docker compose logs -f`.
+- **Reset local data:** `docker compose down -v` removes all Compose volumes, including the MongoDB database and voice uploads.
+
+## Project layout
+
+```text
+Project/
+├── back/       Express API, Socket.IO server, MongoDB access, and tests
+├── front/      React + TypeScript application
+└── docker-compose.yml
+```
