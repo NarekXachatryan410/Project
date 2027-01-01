@@ -14,6 +14,7 @@ const originalMethods = {
   createMessage: chatRepository.create,
   deleteMessage: chatRepository.deleteById,
   findMessage: chatRepository.findById,
+  updateMessage: chatRepository.updateById,
   toggleReaction: chatRepository.toggleReaction,
   findConversationState: directConversationRepository.findByUsers,
   createPending: directConversationRepository.createPending,
@@ -61,6 +62,7 @@ const restoreRepositories = () => {
   chatRepository.create = originalMethods.createMessage
   chatRepository.deleteById = originalMethods.deleteMessage
   chatRepository.findById = originalMethods.findMessage
+  chatRepository.updateById = originalMethods.updateMessage
   chatRepository.toggleReaction = originalMethods.toggleReaction
   directConversationRepository.findByUsers = originalMethods.findConversationState
   directConversationRepository.createPending = originalMethods.createPending
@@ -121,6 +123,41 @@ test("initial message creates one pending request and blocks further messages un
     })
     assert.equal(acceptedMessage.kind, "message")
     assert.equal(acceptedMessage.message.conversationId, "request-1")
+  } finally {
+    restoreRepositories()
+  }
+})
+
+test("direct message edits validate stored ObjectId key envelopes", async () => {
+  const storedKeyEnvelopes = [
+    {
+      userId: { toString: () => "alice" },
+      deviceId: users.alice.encryptionDevices[0].deviceId,
+      encryptedKey: Buffer.alloc(256, 2).toString("base64"),
+    },
+    {
+      userId: { toString: () => "bob" },
+      deviceId: users.bob.encryptionDevices[0].deviceId,
+      encryptedKey: Buffer.alloc(256, 3).toString("base64"),
+    },
+  ]
+  const message = {
+    _id: "message-1",
+    from: "alice",
+    to: "bob",
+    type: "text",
+    encryptedKeys: storedKeyEnvelopes,
+  }
+  userRepository.findById = async (id) => users[id]
+  chatRepository.findById = async () => message
+  chatRepository.updateById = async (_id, _userId, update) => Object.assign(message, update)
+
+  try {
+    const edited = await chatService.editMessage("message-1", "alice", {
+      ciphertext: Buffer.from("updated").toString("base64"),
+      iv: Buffer.alloc(12, 4).toString("base64"),
+    })
+    assert.equal(edited.ciphertext, Buffer.from("updated").toString("base64"))
   } finally {
     restoreRepositories()
   }

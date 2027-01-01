@@ -8,6 +8,50 @@ const originalToggleReaction = groupRepository.toggleReaction
 const originalFindGroup = groupRepository.findById
 const originalFindReplyTarget = groupRepository.findReplyTarget
 const originalCreateMessage = groupRepository.createMessage
+const originalFindGroupMessage = groupRepository.findMessageById
+const originalEditGroupMessage = groupRepository.editMessage
+
+test("group message edits validate stored ObjectId key envelopes", async () => {
+  const groupId = "aaaaaaaaaaaaaaaaaaaaaaaa"
+  const memberId = "bbbbbbbbbbbbbbbbbbbbbbbb"
+  const message = {
+    _id: "cccccccccccccccccccccccc",
+    sender: memberId,
+    groupId,
+    type: "text",
+    encryptedKeys: [{
+      userId: { toString: () => memberId },
+      deviceId: "group-device-0001",
+      encryptedKey: Buffer.alloc(256, 2).toString("base64"),
+    }],
+  }
+  groupRepository.findById = async () => ({
+    members: [{
+      _id: memberId,
+      encryptionDevices: [{ deviceId: "group-device-0001" }],
+    }],
+  })
+  groupRepository.findMessageById = async () => message
+  groupRepository.editMessage = async (_id, _groupId, _userId, update) =>
+    Object.assign(message, update)
+
+  try {
+    const edited = await groupService.editMessage(
+      message._id,
+      groupId,
+      memberId,
+      {
+        ciphertext: Buffer.from("updated").toString("base64"),
+        iv: Buffer.alloc(12, 4).toString("base64"),
+      },
+    )
+    assert.equal(edited.ciphertext, Buffer.from("updated").toString("base64"))
+  } finally {
+    groupRepository.findById = originalFindGroup
+    groupRepository.findMessageById = originalFindGroupMessage
+    groupRepository.editMessage = originalEditGroupMessage
+  }
+})
 
 test("group reactions require membership", async () => {
   const messageId = "cccccccccccccccccccccccc"

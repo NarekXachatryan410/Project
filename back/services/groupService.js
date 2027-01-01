@@ -156,19 +156,24 @@ class GroupService {
     if (existing.type === "voice") {
       throw new HttpError(409, "Voice messages cannot be edited")
     }
+    const existingKeyEnvelopes = existing.encryptedKeys.map(({ userId, deviceId, encryptedKey }) => ({
+      userId: userId.toString(),
+      deviceId,
+      encryptedKey,
+    }))
     validateEncryptedMessage(
       {
         ...data,
         type: existing.type,
         audioUrl: existing.audioUrl,
         durationSeconds: existing.durationSeconds,
-        encryptedKeys: existing.encryptedKeys,
+        encryptedKeys: existingKeyEnvelopes,
         attachment: existing.attachment,
         attachmentIv: existing.attachmentIv,
       },
       group.members,
-      existing.encryptedKeys.map(({ userId, deviceId }) => ({
-        userId: userId.toString(),
+      existingKeyEnvelopes.map(({ userId, deviceId }) => ({
+        userId,
         deviceId,
       }))
     )

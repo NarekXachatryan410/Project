@@ -308,16 +308,21 @@ class ChatService {
     const sender = await userRepository.findById(userId)
     const recipient = await userRepository.findById(existing.to)
     if (!sender || !recipient) throw new HttpError(404, "Message not found")
+    const existingKeyEnvelopes = existing.encryptedKeys.map(({ userId: recipientId, deviceId, encryptedKey }) => ({
+      userId: recipientId.toString(),
+      deviceId,
+      encryptedKey,
+    }))
     validateEncryptedMessage(
       {
         ...data,
-        encryptedKeys: existing.encryptedKeys,
+        encryptedKeys: existingKeyEnvelopes,
         attachment: existing.attachment,
         attachmentIv: existing.attachmentIv,
       },
       [sender, recipient],
-      existing.encryptedKeys.map(({ userId: recipientId, deviceId }) => ({
-        userId: recipientId.toString(),
+      existingKeyEnvelopes.map(({ userId, deviceId }) => ({
+        userId,
         deviceId,
       })),
     )
