@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Send, Image as ImageIcon, ArrowLeft, Edit, X, LockKeyhole, Check, Mic } from "lucide-react";
+import { Send, Image as ImageIcon, ArrowLeft, Edit, X, Check, Mic } from "lucide-react";
 import { useParams, useNavigate } from "react-router-dom";
 import { Axios } from "../api/api";
 import type { IDirectConversation, IMessage, IMessageReplyPreview, IUser } from "../lib/types";
@@ -10,6 +10,7 @@ import {
   directMessageContext,
   encryptMessage,
   initializeEncryptionDevice,
+  MissingMessageKeyError,
   reencryptMessageText,
   type MessageReplyPreview,
   type EncryptionIdentity,
@@ -35,6 +36,7 @@ export default function ChatPage() {
   const [replyingTo, setReplyingTo] = useState<IMessage | null>(null);
   const [voiceSending, setVoiceSending] = useState(false);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [peerTyping, setPeerTyping] = useState(false);
   const { id } = useParams();
   const navigate = useNavigate();
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -43,6 +45,7 @@ export default function ChatPage() {
   const attachmentUrlsRef = useRef<string[]>([]);
   const messageRefs = useRef(new Map<string, HTMLDivElement>());
   const voiceRecorder = useVoiceRecorder();
+  const typingStopTimerRef = useRef<number | null>(null);
 
   // Fetch initial data
   useEffect(() => {
@@ -51,14 +54,16 @@ export default function ChatPage() {
     let cancelled = false;
     const fetchData = async () => {
       try {
-        const [userRes, meRes, chatRes] = await Promise.all([
+        const chatRes = await Axios.get("/chats/" + id);
+        const meRes = await Axios.get("/account/me");
+        const initialUser = meRes.data.user as IUser;
+        const deviceIdentity = await initializeEncryptionDevice(initialUser._id);
+        const [userRes, updatedMeRes] = await Promise.all([
           Axios.get("/account/" + id),
           Axios.get("/account/me"),
-          Axios.get("/chats/" + id),
         ]);
         const peer = userRes.data.user as IUser;
-        const currentUser = meRes.data.user as IUser;
-        const deviceIdentity = await initializeEncryptionDevice(currentUser._id);
+        const currentUser = updatedMeRes.data.user as IUser;
         const conversationState = chatRes.data.conversation as IDirectConversation | null;
         const context = directMessageContext(currentUser._id, peer._id);
         const decryptedMessages = await Promise.all(
@@ -77,7 +82,9 @@ export default function ChatPage() {
               return {
                 ...message,
                 text: "Unable to decrypt this message on this device.",
-                decryptionError: "No valid encryption key is available on this device.",
+                decryptionError: error instanceof MissingMessageKeyError
+                  ? "This message was sent before this browser was registered for encrypted messages. It can only be read on a browser that already has its key."
+                  : "This message could not be decrypted on this browser.",
               };
             }
           }),
@@ -126,7 +133,9 @@ export default function ChatPage() {
           {
             ...message,
             text: "Unable to decrypt this message on this device.",
-            decryptionError: "No valid encryption key is available on this device.",
+            decryptionError: error instanceof MissingMessageKeyError
+              ? "This message was sent before this browser was registered for encrypted messages. It can only be read on a browser that already has its key."
+              : "This message could not be decrypted on this browser.",
           },
         ]);
       }
@@ -207,6 +216,9 @@ export default function ChatPage() {
         ),
       );
     });
+    socket.on("direct_typing", (data: { from: string; typing: boolean }) => {
+      if (data.from === user._id) setPeerTyping(data.typing);
+    });
     socket.on("socket_error", (data: { error: string }) => {
       setRequestActionPending(false);
       showToast(data.error);
@@ -215,6 +227,8 @@ export default function ChatPage() {
     socket.on("connect_error", (error) => showToast(error.message));
 
     return () => {
+      socket.emit("direct_typing", { to: user._id, typing: false });
+      if (typingStopTimerRef.current) window.clearTimeout(typingStopTimerRef.current);
       socket.disconnect();
       socketRef.current = null;
     };
@@ -237,7 +251,7 @@ export default function ChatPage() {
   // Scroll to bottom
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [messages, peerTyping]);
 
   // Close context menu
   useEffect(() => {
@@ -288,20 +302,45 @@ export default function ChatPage() {
     durationSeconds: message.durationSeconds ?? null,
   });
 
+  const handleTyping = (value: string) => {
+    setText(value);
+    if (!user || !socketRef.current?.connected) return;
+    socketRef.current.emit("direct_typing", { to: user._id, typing: true });
+    if (typingStopTimerRef.current) window.clearTimeout(typingStopTimerRef.current);
+    typingStopTimerRef.current = window.setTimeout(() => {
+      socketRef.current?.emit("direct_typing", { to: user._id, typing: false });
+      typingStopTimerRef.current = null;
+    }, 1400);
+  };
+
+  const refreshEncryptionRecipients = async () => {
+    if (!myself?._id || !user?._id) throw new Error("Conversation is not ready");
+    const [meResponse, peerResponse] = await Promise.all([
+      Axios.get("/account/me"),
+      Axios.get(`/account/${user._id}`),
+    ]);
+    const currentUser = meResponse.data.user as IUser;
+    const currentPeer = peerResponse.data.user as IUser;
+    setMyself(currentUser);
+    setUser(currentPeer);
+    return { currentUser, currentPeer };
+  };
+
   // Send message
   const sendMessage = async () => {
     if (!text.trim() && !attachment) return;
     if (!user?._id || !myself?._id || !identity) return;
     try {
+      const { currentUser, currentPeer } = await refreshEncryptionRecipients();
       const encrypted = await encryptMessage(
         text.trim(),
         attachment,
         [
-          { userId: myself._id, devices: myself.encryptionDevices || [] },
-          { userId: user._id, devices: user.encryptionDevices || [] },
+          { userId: currentUser._id, devices: currentUser.encryptionDevices || [] },
+          { userId: currentPeer._id, devices: currentPeer.encryptionDevices || [] },
         ],
         identity,
-        directMessageContext(myself._id, user._id),
+        directMessageContext(currentUser._id, currentPeer._id),
         replyingTo ? createReplyPreview(replyingTo) : null,
       );
       let attachmentPath = "";
@@ -316,7 +355,7 @@ export default function ChatPage() {
         attachmentPath = response.data.url;
       }
       socketRef.current?.emit("send_message", {
-        to: user._id,
+        to: currentPeer._id,
         ciphertext: encrypted.ciphertext,
         iv: encrypted.iv,
         encryptedKeys: encrypted.encryptedKeys,
@@ -326,6 +365,11 @@ export default function ChatPage() {
         replyToMessageId: replyingTo?._id || null,
       });
       setText("");
+      socketRef.current?.emit("direct_typing", { to: user._id, typing: false });
+      if (typingStopTimerRef.current) {
+        window.clearTimeout(typingStopTimerRef.current);
+        typingStopTimerRef.current = null;
+      }
       setAttachment(null);
       setReplyingTo(null);
     } catch (error) {
@@ -343,6 +387,7 @@ export default function ChatPage() {
     let uploadId: string | null = null;
     setVoiceSending(true);
     try {
+      const { currentUser, currentPeer } = await refreshEncryptionRecipients();
       const sourceFile = new File(
         [recording.blob],
         `voice.${recording.mimeType.split("/")[1]?.split(";")[0] || "audio"}`,
@@ -352,11 +397,11 @@ export default function ChatPage() {
         "",
         sourceFile,
         [
-          { userId: myself._id, devices: myself.encryptionDevices || [] },
-          { userId: user._id, devices: user.encryptionDevices || [] },
+          { userId: currentUser._id, devices: currentUser.encryptionDevices || [] },
+          { userId: currentPeer._id, devices: currentPeer.encryptionDevices || [] },
         ],
         identity,
-        directMessageContext(myself._id, user._id),
+        directMessageContext(currentUser._id, currentPeer._id),
         replyingTo ? createReplyPreview(replyingTo) : null,
       );
       if (!encrypted.encryptedAttachment || !encrypted.attachmentIv) {
@@ -376,7 +421,7 @@ export default function ChatPage() {
       const socket = socketRef.current;
       if (!socket?.connected) throw new Error("Secure connection lost. Please try again.");
       const acknowledgement = await socket.timeout(15000).emitWithAck("send_message", {
-        to: user._id,
+        to: currentPeer._id,
         type: "voice",
         voiceUploadId: uploadId,
         ciphertext: encrypted.ciphertext,
@@ -495,9 +540,9 @@ export default function ChatPage() {
   const removeAttachment = () => setAttachment(null);
 
   return (
-    <div className="flex flex-col h-screen bg-gradient-to-b from-green-50 via-green-100 to-green-50 overflow-hidden relative">
+    <div className="relative flex h-screen flex-col overflow-hidden bg-[#f7f8f3] text-[#173b30]">
       {/* Header */}
-      <div className="flex items-center gap-4 p-4 bg-gradient-to-r from-green-600 to-green-500 text-white shadow-lg sticky top-0 z-20 backdrop-blur-md rounded-b-xl">
+      <div className="sticky top-0 z-20 flex items-center gap-4 border-b border-[#edf1e9] bg-white/90 p-4 shadow-[0_10px_35px_-28px_rgba(24,68,48,0.45)] backdrop-blur-xl">
         <button onClick={() => navigate(-1)} className="p-2 rounded-full hover:bg-green-700 transition shadow-md">
           <ArrowLeft className="w-5 h-5" />
         </button>
@@ -508,9 +553,6 @@ export default function ChatPage() {
         />
         <div>
           <h2 className="font-bold text-lg">{user?.name} {user?.surname}</h2>
-          <span className="flex items-center gap-1 text-sm text-green-100">
-            <LockKeyhole size={13} /> End-to-end encrypted
-          </span>
         </div>
       </div>
 
@@ -550,7 +592,7 @@ export default function ChatPage() {
       )}
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto p-6 space-y-5">
+      <div className="flex-1 overflow-y-auto space-y-5 bg-[radial-gradient(ellipse_at_top,_#f5f8f1_0%,_#fbfcf8_68%)] px-4 py-6 sm:px-7">
         {messages.map(msg => {
           const mine = isMine(msg);
           return (
@@ -595,11 +637,17 @@ export default function ChatPage() {
                 <motion.div
                   initial={{ opacity: 0, y: 15 }}
                   animate={{ opacity: 1, y: 0 }}
+                  onDoubleClick={(event) => {
+                    event.preventDefault();
+                    if (mine && conversation?.status !== "pending" && conversation?.status !== "rejected") {
+                      setContextMenu({ id: msg._id, x: event.clientX, y: event.clientY });
+                    }
+                  }}
                   className={`message-bubble relative p-5 text-base rounded-3xl shadow-xl max-w-[75vw] break-words transition-colors duration-200 ${
                     highlightedMessageId === msg._id ? "ring-4 ring-amber-300" : ""
                   } ${mine
-                    ? "bg-gradient-to-br from-green-500 to-green-400 text-white rounded-br-none"
-                    : "bg-white/80 text-gray-900 backdrop-blur-md rounded-bl-none"
+                    ? "bg-[#176b4d] text-white rounded-br-md"
+                    : "bg-white text-[#496255] shadow-sm backdrop-blur-md rounded-bl-md"
                   }`}
                 >
                   {msg.replyTo && (
@@ -642,12 +690,40 @@ export default function ChatPage() {
             </div>
           );
         })}
+        <AnimatePresence>
+          {peerTyping && (
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 4 }}
+              role="status"
+              aria-label={`${user?.name || "The other person"} is typing`}
+              className="flex items-end gap-2"
+            >
+              <img
+                src={user?.picture ? import.meta.env.VITE_BASE + user.picture : import.meta.env.VITE_DEFAULT_PIC}
+                alt=""
+                className="h-7 w-7 rounded-full object-cover"
+              />
+              <div className="flex h-10 items-center gap-1.5 rounded-[1.2rem] rounded-bl-sm border border-[#edf1e9] bg-white px-4 shadow-sm">
+                {[0, 1, 2].map((dot) => (
+                  <motion.span
+                    key={dot}
+                    animate={{ y: [0, -5, 0] }}
+                    transition={{ repeat: Infinity, duration: 0.75, delay: dot * 0.12, ease: "easeInOut" }}
+                    className="h-1.5 w-1.5 rounded-full bg-[#77a98a]"
+                  />
+                ))}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
         <div ref={bottomRef} />
       </div>
 
       {/* Input */}
       {conversation?.status !== "pending" && conversation?.status !== "rejected" && (
-      <div className="p-4 flex flex-col gap-2 border-t border-green-300 bg-white/80 shadow-inner backdrop-blur-lg rounded-t-xl">
+      <div className="flex flex-col gap-2 border-t border-[#edf1e9] bg-white/90 p-4 shadow-[0_-10px_35px_-28px_rgba(24,68,48,0.35)] backdrop-blur-lg">
         {replyingTo && (
           <div className="flex items-center justify-between rounded-xl bg-green-50 px-3 py-2 text-sm">
             <div className="min-w-0">
@@ -725,12 +801,12 @@ export default function ChatPage() {
             maxLength={12000}
             placeholder="Type a message..."
             value={text}
-            onChange={e => setText(e.target.value)}
+            onChange={(e) => handleTyping(e.target.value)}
             onKeyDown={e => e.key === "Enter" ? (editingMsgId ? saveEdit() : sendMessage()) : null}
             disabled={voiceSending}
-            className="flex-1 bg-green-50/50 border border-green-300 rounded-full px-5 py-3 text-base focus:outline-none focus:ring-2 focus:ring-green-400 backdrop-blur-sm"
+            className="flex-1 rounded-full border border-[#dfe7dc] bg-[#fbfcf8] px-5 py-3 text-base outline-none placeholder:text-[#a2b0a5] focus:border-[#77a98a] focus:ring-4 focus:ring-emerald-800/10"
           />
-          <button disabled={voiceSending} onClick={editingMsgId ? saveEdit : sendMessage} className="bg-green-500 hover:bg-green-600 rounded-full p-3 transition shadow-lg disabled:opacity-50">
+          <button disabled={voiceSending} onClick={editingMsgId ? saveEdit : sendMessage} className="rounded-full bg-[#176b4d] p-3 text-white transition shadow-lg hover:bg-[#10583e] disabled:opacity-50">
             {editingMsgId ? <Edit className="w-6 h-6 text-white" /> : <Send className="w-6 h-6 text-white" />}
           </button>
         </div>
@@ -747,12 +823,12 @@ export default function ChatPage() {
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.8 }}
             style={{ position: "fixed", top: contextMenu.y, left: contextMenu.x }}
-            className="bg-white border border-gray-200 rounded-xl shadow-2xl overflow-hidden z-50"
+            className="overflow-hidden rounded-2xl border border-[#edf1e9] bg-white/95 shadow-2xl backdrop-blur-xl z-50"
           >
-            <button className="block w-full px-5 py-3 text-left hover:bg-gray-100" onClick={() => handleEdit(contextMenu.id)}>✏️ Edit</button>
-            <button className="block w-full px-5 py-3 text-left text-blue-600 hover:bg-blue-50" onClick={() => handleCopy(contextMenu.id)}>📋 Copy</button>
-            <button className="block w-full px-5 py-3 text-left text-red-600 hover:bg-red-50" onClick={() => handleDelete(contextMenu.id)}>🗑 Delete</button>
-            <button className="block w-full px-5 py-3 text-left hover:bg-gray-100" onClick={() => { setContextMenu(null); setEditingMsgId(null); setText(""); }}>✖ Cancel</button>
+            <button className="block w-full px-5 py-3 text-left text-sm font-medium text-[#60786c] hover:bg-[#edf5ed] hover:text-[#31584b]" onClick={() => handleEdit(contextMenu.id)}>✏️ Edit</button>
+            <button className="block w-full px-5 py-3 text-left text-sm font-medium text-[#60786c] hover:bg-[#edf5ed] hover:text-[#31584b]" onClick={() => handleCopy(contextMenu.id)}>📋 Copy</button>
+            <button className="block w-full px-5 py-3 text-left text-sm font-medium text-[#9b6a63] hover:bg-red-50" onClick={() => handleDelete(contextMenu.id)}>🗑 Delete</button>
+            <button className="block w-full px-5 py-3 text-left text-sm font-medium text-[#819287] hover:bg-[#f2f5ef]" onClick={() => { setContextMenu(null); setEditingMsgId(null); setText(""); }}>✖ Cancel</button>
           </motion.div>
         )}
       </AnimatePresence>

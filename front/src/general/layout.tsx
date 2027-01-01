@@ -60,30 +60,31 @@ export default function Layout() {
 
   if (loading)
     return (
-      <div className="min-h-screen flex justify-center items-center bg-gradient-to-br from-green-100 to-green-50 text-gray-700 text-lg font-semibold">
-        🌿 Loading your profile...
+      <div className="flex min-h-screen items-center justify-center bg-[#f7f8f3] text-[#60786c]">
+        <span className="rounded-full border border-[#dce8dc] bg-white px-5 py-3 text-sm font-semibold shadow-sm">Loading your profile...</span>
       </div>
     );
 
   if (!user) return <Navigate to="/login" replace />;
 
   return (
-    <div className="min-h-screen flex bg-gradient-to-br from-[#ECE5DD] to-[#D9FDD3]">
+    <div className="min-h-screen flex bg-[#f7f8f3] text-[#173b30]">
       {/* Sidebar */}
       <motion.div
         initial={{ x: -100, opacity: 0 }}
         animate={{ x: 0, opacity: 1 }}
         transition={{ type: "spring", duration: 0.8 }}
-        className="w-64 bg-gradient-to-br from-[#075E54] to-[#128C7E] text-white flex flex-col py-8 px-6 shadow-2xl rounded-r-3xl"
+        className="w-64 flex flex-col px-5 py-6 border-r border-[#e7ede5] bg-white/90 text-[#31584b]"
       >
-        <motion.h1
-          initial={{ opacity: 0, y: -20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.2 }}
-          className="text-2xl font-extrabold mb-10 text-center tracking-wide"
-        >
-          {user?.name || "Profile"}
-        </motion.h1>
+        <div className="mb-8 flex items-center gap-3 px-2">
+          <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#176b4d] text-white shadow-lg shadow-emerald-950/10">
+            <MessageCircle size={21} strokeWidth={2.4} />
+          </span>
+          <div>
+            <span className="block text-xl font-bold tracking-tight">convo</span>
+            <span className="block max-w-32 truncate text-xs text-[#819287]">{user?.name || "Profile"}</span>
+          </div>
+        </div>
 
         <div className="flex-1 space-y-3">
           {navItems.map((item, index) => (
@@ -99,8 +100,8 @@ export default function Layout() {
                 className={({ isActive }) =>
                   `flex items-center px-4 py-3 rounded-xl font-medium transition-all duration-300 ${
                     isActive
-                      ? "bg-[#25D366] text-white shadow-md scale-[1.03]"
-                      : "text-gray-200 hover:bg-[#0d7a66] hover:text-white"
+                      ? "bg-[#e5f1e6] text-[#176b4d] shadow-sm"
+                      : "text-[#60786c] hover:bg-[#f2f5ef] hover:text-[#31584b]"
                   }`
                 }
               >

@@ -48,6 +48,13 @@ export interface MessageContent {
   replyTo?: MessageReplyPreview;
 }
 
+export class MissingMessageKeyError extends Error {
+  constructor() {
+    super("This message has no encryption key for the current browser.");
+    this.name = "MissingMessageKeyError";
+  }
+}
+
 interface StoredDeviceKey {
   deviceId: string;
   keyPair: CryptoKeyPair;
@@ -261,7 +268,7 @@ const unwrapMessageKey = async (
     (item) => item.userId === userId && item.deviceId === identity.deviceId,
   );
   if (!envelope) {
-    throw new Error("No encryption key is available for this device.");
+    throw new MissingMessageKeyError();
   }
   const rawKey = await crypto.subtle.decrypt(
     { name: "RSA-OAEP" },

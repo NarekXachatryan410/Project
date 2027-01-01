@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Axios } from "../api/api";
-import { Send, Image as ImageIcon, ArrowLeft, LockKeyhole, Mic, X } from "lucide-react";
+import { Send, Image as ImageIcon, ArrowLeft, Mic, X } from "lucide-react";
 import type { IUser, IGroupMessage, IGroup, IMessageReplyPreview } from "../lib/types";
 import { useParams, useNavigate } from "react-router-dom";
 import { io, type Socket } from "socket.io-client";
@@ -10,6 +10,7 @@ import {
   encryptMessage,
   groupMessageContext,
   initializeEncryptionDevice,
+  MissingMessageKeyError,
   reencryptMessageText,
   type MessageReplyPreview,
   type EncryptionIdentity,
@@ -36,6 +37,7 @@ export default function GroupPage() {
   const [replyingTo, setReplyingTo] = useState<IGroupMessage | null>(null);
   const [voiceSending, setVoiceSending] = useState(false);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -45,6 +47,8 @@ export default function GroupPage() {
   const attachmentUrlsRef = useRef<string[]>([]);
   const messageRefs = useRef(new Map<string, HTMLDivElement>());
   const voiceRecorder = useVoiceRecorder();
+  const typingStopTimerRef = useRef<number | null>(null);
+  const typingUserTimersRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     if (!voiceRecorder.recordingError) return;
@@ -60,21 +64,23 @@ export default function GroupPage() {
     let socket: Socket | null = null;
     const initialize = async () => {
       try {
-        const [meRes, groupRes, messagesRes] = await Promise.all([
-          Axios.get("/account/me"),
+        const meRes = await Axios.get("/account/me");
+        const me = meRes.data.user as IUser;
+        const deviceIdentity = await initializeEncryptionDevice(me._id);
+        const [groupRes, messagesRes, updatedMeRes] = await Promise.all([
           Axios.get(`/groups/${groupId}`),
           Axios.get(`/groups/${groupId}/messages`),
+          Axios.get("/account/me"),
         ]);
-        const me = meRes.data.user as IUser;
+        const currentMe = updatedMeRes.data.user as IUser;
         const loadedGroup = groupRes.data.group as IGroup;
-        const deviceIdentity = await initializeEncryptionDevice(me._id);
         const context = groupMessageContext(groupId);
         const decryptedMessages = await Promise.all(
           (messagesRes.data.messages as IGroupMessage[]).map(async (message) => {
             try {
               const content = await decryptMessage(
                 message,
-                me._id,
+                currentMe._id,
                 deviceIdentity,
                 context,
               );
@@ -85,7 +91,9 @@ export default function GroupPage() {
               return {
                 ...message,
                 text: "Unable to decrypt this message on this device.",
-                decryptionError: "No valid encryption key is available on this device.",
+                decryptionError: error instanceof MissingMessageKeyError
+                  ? "This message was sent before this browser was registered for encrypted messages. It can only be read on a browser that already has its key."
+                  : "This message could not be decrypted on this browser.",
               };
             }
           }),
@@ -96,7 +104,7 @@ export default function GroupPage() {
           });
           return;
         }
-        setCurrentUser(me);
+        setCurrentUser(currentMe);
         setGroup(loadedGroup);
         setIdentity(deviceIdentity);
         setMessages(decryptedMessages);
@@ -115,7 +123,7 @@ export default function GroupPage() {
         const decryptIncoming = async (message: IGroupMessage) => {
           if (message.groupId.toString() !== groupId) return;
           try {
-            const content = await decryptMessage(message, me._id, deviceIdentity, context);
+            const content = await decryptMessage(message, currentMe._id, deviceIdentity, context);
             if (content.attachment) attachmentUrlsRef.current.push(content.attachment);
             setMessages((previous) =>
               previous.some((item) => item._id === message._id)
@@ -131,7 +139,9 @@ export default function GroupPage() {
               {
                 ...message,
                 text: "Unable to decrypt this message on this device.",
-                decryptionError: "No valid encryption key is available on this device.",
+                decryptionError: error instanceof MissingMessageKeyError
+                  ? "This message was sent before this browser was registered for encrypted messages. It can only be read on a browser that already has its key."
+                  : "This message could not be decrypted on this browser.",
               },
             ]);
           }
@@ -155,6 +165,27 @@ export default function GroupPage() {
             ),
           );
         });
+        activeSocket.on("group_typing", (update: { groupId: string; from: string; name: string; typing: boolean }) => {
+          if (update.groupId !== groupId || update.from === me._id) return;
+          setTypingUsers((previous) => {
+            const next = { ...previous };
+            if (update.typing) next[update.from] = update.name;
+            else delete next[update.from];
+            return next;
+          });
+          if (update.typing) {
+            if (typingUserTimersRef.current[update.from]) {
+              window.clearTimeout(typingUserTimersRef.current[update.from]);
+            }
+            typingUserTimersRef.current[update.from] = window.setTimeout(() => {
+              setTypingUsers((previous) => {
+                const next = { ...previous };
+                delete next[update.from];
+                return next;
+              });
+            }, 2200);
+          }
+        });
         activeSocket.on("socket_error", (data: { error: string }) => setToast(data.error));
         activeSocket.on("connect_error", (error) => setToast(error.message));
       } catch (err) {
@@ -166,6 +197,11 @@ export default function GroupPage() {
     void initialize();
     return () => {
       cancelled = true;
+      if (socketRef.current?.connected) {
+        socketRef.current.emit("group_typing", { groupId, typing: false });
+      }
+      if (typingStopTimerRef.current) window.clearTimeout(typingStopTimerRef.current);
+      Object.values(typingUserTimersRef.current).forEach((timer) => window.clearTimeout(timer));
       socket?.disconnect();
       socketRef.current = null;
       attachmentUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
@@ -176,7 +212,7 @@ export default function GroupPage() {
   // ---------------- AUTO SCROLL ----------------
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [messages, typingUsers]);
 
   // ---------------- ATTACHMENT UPLOAD ----------------
   const uploadAttachment = async (file: Blob) => {
@@ -242,6 +278,14 @@ export default function GroupPage() {
     }
   };
 
+  const refreshGroupEncryptionRoster = async () => {
+    if (!groupId) throw new Error("Group is not ready");
+    const response = await Axios.get(`/groups/${groupId}`);
+    const latestGroup = response.data.group as IGroup;
+    setGroup(latestGroup);
+    return latestGroup;
+  };
+
   const sendVoiceRecording = async (recording: {
     blob: Blob;
     durationSeconds: number;
@@ -251,6 +295,7 @@ export default function GroupPage() {
     let uploadId: string | null = null;
     setVoiceSending(true);
     try {
+      const latestGroup = await refreshGroupEncryptionRoster();
       const sourceFile = new File(
         [recording.blob],
         `voice.${recording.mimeType.split("/")[1]?.split(";")[0] || "audio"}`,
@@ -259,7 +304,7 @@ export default function GroupPage() {
       const encrypted = await encryptMessage(
         "",
         sourceFile,
-        group.members.map((member) => ({
+        latestGroup.members.map((member) => ({
           userId: member._id,
           devices: member.encryptionDevices || [],
         })),
@@ -316,14 +361,26 @@ export default function GroupPage() {
   };
 
   // ---------------- SEND / EDIT MESSAGE ----------------
+  const handleTyping = (value: string) => {
+    setNewMessage(value);
+    if (!groupId || !socketRef.current?.connected) return;
+    socketRef.current.emit("group_typing", { groupId, typing: true });
+    if (typingStopTimerRef.current) window.clearTimeout(typingStopTimerRef.current);
+    typingStopTimerRef.current = window.setTimeout(() => {
+      socketRef.current?.emit("group_typing", { groupId, typing: false });
+      typingStopTimerRef.current = null;
+    }, 1400);
+  };
+
   const handleSendMessage = async () => {
     if (!newMessage.trim() && !attachment) return;
     if (!currentUser || !groupId || !identity || !group) return;
     try {
+      const latestGroup = await refreshGroupEncryptionRoster();
       const encrypted = await encryptMessage(
         newMessage.trim(),
         attachment,
-        group.members.map((member) => ({
+        latestGroup.members.map((member) => ({
           userId: member._id,
           devices: member.encryptionDevices || [],
         })),
@@ -350,6 +407,11 @@ export default function GroupPage() {
         replyToMessageId: replyingTo?._id || null,
       });
       setNewMessage("");
+      socketRef.current?.emit("group_typing", { groupId, typing: false });
+      if (typingStopTimerRef.current) {
+        window.clearTimeout(typingStopTimerRef.current);
+        typingStopTimerRef.current = null;
+      }
       setAttachment(null);
       setReplyingTo(null);
     } catch (error) {
@@ -415,11 +477,13 @@ export default function GroupPage() {
     if (e.target.files?.[0]) setAttachment(e.target.files[0]);
   };
   const removeAttachment = () => setAttachment(null);
+  const activeTypingUserId = Object.keys(typingUsers)[0];
+  const activeTypingUser = group?.members.find((member) => member._id === activeTypingUserId);
 
   return (
-    <div className="flex flex-col h-screen bg-[#ECE5DD]">
+    <div className="flex h-screen flex-col overflow-hidden bg-[#f7f8f3] text-[#173b30]">
       {/* Header */}
-      <header className="bg-green-600 text-white px-6 py-4 shadow-md flex flex-col gap-1 sticky top-0 z-10">
+      <header className="sticky top-0 z-10 flex flex-col gap-1 border-b border-[#edf1e9] bg-white/90 px-6 py-4 shadow-[0_10px_35px_-28px_rgba(24,68,48,0.45)] backdrop-blur-xl">
         <button
           onClick={() => navigate(-1)}
           className="p-2 rounded-full hover:bg-green-700 transition shadow-md w-9"
@@ -427,12 +491,10 @@ export default function GroupPage() {
           <ArrowLeft className="w-5 h-5" />
         </button>
         <h2 className="text-xl font-bold">{group?.name || "Loading..."}</h2>
-        <span className="flex items-center gap-1 text-sm opacity-90">
-          <LockKeyhole size={13} /> End-to-end encrypted · {group?.members?.length || 0} members
-        </span>
+        <span className="text-sm opacity-70">{group?.members?.length || 0} members</span>
       </header>
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-4 py-6 space-y-4 bg-[#F8F8F8]">
+      <div className="flex-1 overflow-y-auto space-y-4 bg-[radial-gradient(ellipse_at_top,_#f5f8f1_0%,_#fbfcf8_68%)] px-4 py-6">
         {messages.map((msg) => {
           const mine = isMine(msg);
           return (
@@ -445,6 +507,10 @@ export default function GroupPage() {
               id={msg._id ? `message-${msg._id}` : undefined}
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
+              onDoubleClick={(event) => {
+                event.preventDefault();
+                if (mine && msg._id) setContextMenu({ x: event.clientX, y: event.clientY, messageId: msg._id });
+              }}
               className={`flex flex-col max-w-[70%] rounded-xl transition-shadow ${
                 mine ? "ml-auto items-end" : "mr-auto items-start"
               } ${highlightedMessageId === msg._id ? "ring-4 ring-amber-300" : ""}`}
@@ -494,8 +560,8 @@ export default function GroupPage() {
                 <div
                   className={`rounded-2xl p-4 shadow-md break-words max-w-[70vw] ${
                     mine
-                      ? "bg-green-500 text-white rounded-br-none"
-                      : "bg-white text-gray-800 rounded-bl-none"
+                      ? "bg-[#176b4d] text-white rounded-br-md"
+                      : "bg-white text-[#496255] rounded-bl-md shadow-sm"
                   }`}
                 >
                   {msg.replyTo && (
@@ -546,10 +612,38 @@ export default function GroupPage() {
             </motion.div>
           );
         })}
+        <AnimatePresence>
+          {activeTypingUserId && (
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 4 }}
+              role="status"
+              aria-label={`${Object.values(typingUsers).slice(0, 2).join(", ")} ${Object.keys(typingUsers).length === 1 ? "is" : "are"} typing`}
+              className="flex items-end gap-2"
+            >
+              <img
+                src={activeTypingUser?.picture ? import.meta.env.VITE_BASE + activeTypingUser.picture : import.meta.env.VITE_DEFAULT_PIC}
+                alt=""
+                className="h-7 w-7 rounded-full object-cover"
+              />
+              <div className="flex h-10 items-center gap-1.5 rounded-[1.2rem] rounded-bl-sm border border-[#edf1e9] bg-white px-4 shadow-sm">
+                {[0, 1, 2].map((dot) => (
+                  <motion.span
+                    key={dot}
+                    animate={{ y: [0, -5, 0] }}
+                    transition={{ repeat: Infinity, duration: 0.75, delay: dot * 0.12, ease: "easeInOut" }}
+                    className="h-1.5 w-1.5 rounded-full bg-[#77a98a]"
+                  />
+                ))}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
         <div ref={messagesEndRef}></div>
       </div>
       {/* Input */}
-      <div className="p-4 border-t border-gray-300 bg-white flex flex-col gap-2">
+      <div className="flex flex-col gap-2 border-t border-[#edf1e9] bg-white/90 p-4 shadow-[0_-10px_35px_-28px_rgba(24,68,48,0.35)] backdrop-blur-lg">
         {replyingTo && (
           <div className="flex items-center justify-between rounded-xl bg-green-50 px-3 py-2 text-sm">
             <div className="min-w-0">
@@ -637,10 +731,10 @@ export default function GroupPage() {
               type="text"
               maxLength={12000}
               value={newMessage}
-              onChange={(e) => setNewMessage(e.target.value)}
+              onChange={(e) => handleTyping(e.target.value)}
               placeholder="Type a message..."
               disabled={voiceSending}
-              className="flex-1 px-4 py-2 rounded-full border border-gray-300 focus:outline-none focus:ring-2 focus:ring-green-400"
+              className="flex-1 rounded-full border border-[#dfe7dc] bg-[#fbfcf8] px-4 py-3 outline-none placeholder:text-[#a2b0a5] focus:border-[#77a98a] focus:ring-4 focus:ring-emerald-800/10"
               onKeyDown={(e) =>
                 e.key === "Enter" &&
                 (editingMsgId ? saveEdit() : handleSendMessage())
@@ -649,7 +743,7 @@ export default function GroupPage() {
             <button
               disabled={voiceSending}
               onClick={editingMsgId ? saveEdit : handleSendMessage}
-              className="bg-green-600 hover:bg-green-700 text-white p-3 rounded-full transition disabled:opacity-50"
+              className="rounded-full bg-[#176b4d] p-3 text-white transition hover:bg-[#10583e] disabled:opacity-50"
             >
               <Send size={20} />
             </button>
@@ -665,7 +759,7 @@ export default function GroupPage() {
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.92, y: -4 }}
             transition={{ duration: 0.14 }}
-            className="fixed z-[9999] w-52 bg-white/90 dark:bg-neutral-900/90 backdrop-blur-lg rounded-2xl border border-neutral-200/50 dark:border-neutral-700/40 shadow-[0_6px_30px_-4px_rgba(0,0,0,0.25)] overflow-hidden select-none"
+            className="fixed z-[9999] w-52 overflow-hidden rounded-2xl border border-[#edf1e9] bg-white/95 shadow-[0_6px_30px_-4px_rgba(24,68,48,0.20)] backdrop-blur-lg select-none"
             style={{ top: contextMenu.y, left: contextMenu.x }}
           >
             <button
@@ -673,7 +767,7 @@ export default function GroupPage() {
                 handleDelete(contextMenu.messageId!);
                 setContextMenu(null);
               }}
-              className="w-full text-left px-4 py-3.5 text-sm font-medium flex items-center gap-3 hover:bg-red-500/10 hover:text-red-600 active:scale-[0.97]"
+              className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-sm font-medium text-[#9b6a63] transition hover:bg-red-50 active:scale-[0.97]"
             >
               <span className="w-2 h-2 bg-red-500 rounded-full"></span>
               Delete Message
@@ -684,7 +778,7 @@ export default function GroupPage() {
                 handleEdit(contextMenu.messageId!);
                 setContextMenu(null);
               }}
-              className="w-full text-left px-4 py-3.5 text-sm font-medium flex items-center gap-3 hover:bg-blue-500/10 hover:text-blue-600 active:scale-[0.97]"
+              className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-sm font-medium text-[#60786c] transition hover:bg-[#edf5ed] hover:text-[#31584b] active:scale-[0.97]"
             >
               <span className="w-2 h-2 bg-blue-500 rounded-full"></span>
               Edit Message
@@ -695,7 +789,7 @@ export default function GroupPage() {
                 handleCopyMessage(contextMenu.messageId!);
                 setContextMenu(null);
               }}
-              className="w-full text-left px-4 py-3.5 text-sm font-medium flex items-center gap-3 hover:bg-blue-500/10 hover:text-blue-600 active:scale-[0.97]"
+              className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-sm font-medium text-[#60786c] transition hover:bg-[#edf5ed] hover:text-[#31584b] active:scale-[0.97]"
             >
               <span className="w-2 h-2 bg-green-500 rounded-full"></span>
               Copy Message
@@ -703,7 +797,7 @@ export default function GroupPage() {
 
             <button
               onClick={() => setContextMenu(null)}
-              className="w-full text-left px-4 py-3.5 text-sm font-medium flex items-center gap-3 hover:bg-neutral-100/60 dark:hover:bg-neutral-800/60 active:scale-[0.97]"
+              className="flex w-full items-center gap-3 px-4 py-3.5 text-left text-sm font-medium text-[#819287] transition hover:bg-[#f2f5ef] active:scale-[0.97]"
             >
               <span className="w-2 h-2 bg-neutral-400 dark:bg-neutral-500 rounded-full"></span>
               Cancel

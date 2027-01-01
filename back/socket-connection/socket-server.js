@@ -78,6 +78,7 @@ io.use(async (socket, next) => {
     const user = await userRepository.findById(decoded.id)
     if (!user || !user.isVerified) throw new Error("Invalid user")
     socket.data.userId = user._id.toString()
+    socket.data.userName = [user.name, user.surname].filter(Boolean).join(" ").trim() || user.login
     next()
   } catch {
     next(new Error("Authentication required"))
@@ -106,6 +107,28 @@ const onProtectedEvent = (socket, event, handler) => {
 io.on("connection", (socket) => {
   const userId = socket.data.userId
   socket.join(userId)
+
+  socket.on("direct_typing", (data = {}) => {
+    if (typeof data.to !== "string" || typeof data.typing !== "boolean") return
+    io.to(data.to).emit("direct_typing", {
+      from: userId,
+      name: socket.data.userName,
+      typing: data.typing,
+    })
+  })
+
+  onProtectedEvent(socket, "group_typing", async (data = {}) => {
+    if (typeof data.groupId !== "string" || typeof data.typing !== "boolean") return
+    if (!(await groupService.isMember(data.groupId, userId))) {
+      throw new HttpError(403, "You are not a member of this group")
+    }
+    socket.to(data.groupId).emit("group_typing", {
+      groupId: data.groupId,
+      from: userId,
+      name: socket.data.userName,
+      typing: data.typing,
+    })
+  })
 
   onProtectedEvent(socket, "join_group", async (groupId) => {
     if (!(await groupService.isMember(groupId, userId))) {

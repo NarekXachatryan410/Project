@@ -121,7 +121,7 @@ This option runs MongoDB in Docker and the API, Socket.IO server, and Vite front
 ## Important data and security notes
 
 - On startup, the API permanently removes legacy plaintext messages and old `attachment-*` files. Back up any data you need before running this version against an existing database.
-- Browser encryption keys are stored in IndexedDB. Clearing browser storage or losing a device can make messages encrypted for that device unreadable.
+- Encryption keys are stored in each browser's IndexedDB, and each browser is registered as a separate device. New messages are encrypted for all devices registered at send time; open the app in a new browser before sending messages to it. Messages sent before that browser was registered can only be read on a device that already has their key. Clearing browser storage or losing a device can make messages encrypted for that device unreadable.
 - Voice recordings are encrypted in the browser before upload. Local file storage is enabled only in development. Configure a production storage provider before enabling voice messaging in production.
 - The sample environment values are for local development only. For deployment, use HTTPS, unique secrets, production-grade email and storage configuration, and appropriately restricted CORS origins.
 

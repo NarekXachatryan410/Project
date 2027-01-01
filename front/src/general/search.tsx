@@ -1,5 +1,5 @@
 import { motion } from "framer-motion";
-import { Search, ArrowLeft } from "lucide-react";
+import { ArrowLeft, Search as SearchIcon, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { IUser } from "../lib/types";
 import { Axios } from "../api/api";
@@ -8,126 +8,90 @@ import { useNavigate } from "react-router-dom";
 export default function SearchPage() {
   const [text, setText] = useState("");
   const [users, setUsers] = useState<IUser[]>([]);
-  const [recent, setRecent] = useState<IUser[]>([]);
+  const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
 
-  // 🔍 Live search
   useEffect(() => {
     if (!text.trim()) {
       setUsers([]);
+      setLoading(false);
       return;
     }
-
-    const delay = setTimeout(() => {
-      Axios.get("/account/search/" + text)
-        .then((res) => setUsers(res.data.users))
-        .catch((err) => console.log(err));
+    setLoading(true);
+    const timeout = window.setTimeout(() => {
+      Axios.get("/account/search/" + encodeURIComponent(text.trim()))
+        .then((response) => setUsers(response.data.users || []))
+        .catch((error) => console.error(error))
+        .finally(() => setLoading(false));
     }, 350);
-
-    return () => clearTimeout(delay);
+    return () => window.clearTimeout(timeout);
   }, [text]);
 
-  // 💾 Save to recent searches
-  const handleUserClick = (user: IUser) => {
-    const updated = [user, ...recent.filter((u) => u._id !== user._id)].slice(0, 5);
-    setRecent(updated);
-    localStorage.setItem("recentSearches", JSON.stringify(updated));
-    navigate("/profile/search/account/" + user._id);
-  };
-
   return (
-    <div className="relative h-screen w-full flex flex-col bg-gradient-to-br from-emerald-100 via-teal-50 to-emerald-100 overflow-hidden">
-      {/* Animated gradient blobs */}
-      <motion.div
-        className="absolute top-10 left-10 w-[28rem] h-[28rem] bg-emerald-400/30 rounded-full blur-3xl"
-        animate={{ x: [0, 40, 0], y: [0, 30, 0] }}
-        transition={{ repeat: Infinity, duration: 16, ease: "easeInOut" }}
-      />
-      <motion.div
-        className="absolute bottom-0 right-10 w-[30rem] h-[30rem] bg-teal-300/30 rounded-full blur-3xl"
-        animate={{ x: [0, -30, 0], y: [0, -40, 0] }}
-        transition={{ repeat: Infinity, duration: 18, ease: "easeInOut" }}
-      />
+    <main className="relative min-h-screen overflow-hidden bg-[#f7f8f3] px-5 py-8 sm:px-8 lg:px-12">
+      <div className="pointer-events-none absolute -right-40 top-16 h-96 w-96 rounded-full bg-[#e7edda] opacity-70 blur-3xl" />
+      <motion.section initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} className="relative mx-auto max-w-4xl">
+        <div className="mb-8 flex items-center gap-4">
+          <button type="button" onClick={() => navigate(-1)} className="flex h-11 w-11 items-center justify-center rounded-full border border-[#dfe7dc] bg-white text-[#31584b] transition hover:-translate-x-0.5" aria-label="Go back">
+            <ArrowLeft size={19} />
+          </button>
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#57906d]">Discover people</p>
+            <h1 className="mt-1 text-3xl font-semibold tracking-tight sm:text-4xl">Search</h1>
+          </div>
+        </div>
 
-      {/* Header */}
-      <motion.div
-        className="flex items-center gap-4 px-8 py-5 bg-white/70 backdrop-blur-xl text-emerald-800 shadow-lg border-b border-emerald-200 z-10"
-        initial={{ y: -80 }}
-        animate={{ y: 0 }}
-        transition={{ type: "spring", stiffness: 80 }}
-      >
-        <ArrowLeft
-          className="cursor-pointer hover:scale-110 transition-transform text-emerald-700"
-          onClick={() => navigate(-1)}
-        />
-        <h1 className="font-bold text-2xl tracking-wide">Search</h1>
-      </motion.div>
+        <div className="relative">
+          <SearchIcon className="absolute left-5 top-1/2 -translate-y-1/2 text-[#6f917e]" size={20} />
+          <input
+            type="search"
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            placeholder="Search for a name or username"
+            autoFocus
+            className="w-full rounded-2xl border border-[#dfe7dc] bg-white/90 py-4 pl-14 pr-5 text-[#244638] shadow-[0_18px_50px_-35px_rgba(24,68,48,0.35)] outline-none transition placeholder:text-[#a2b0a5] focus:border-[#77a98a] focus:ring-4 focus:ring-emerald-800/10"
+          />
+        </div>
 
-      {/* Search bar */}
-      <motion.div
-        className="relative w-full max-w-3xl self-center mt-10 px-6"
-        initial={{ opacity: 0, y: -10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.3 }}
-      >
-        <Search className="absolute left-5 top-1/2 -translate-y-1/2 text-emerald-500" />
-        <input
-          type="text"
-          placeholder="Search or start a new chat..."
-          className="w-full pl-14 pr-6 py-4 rounded-full bg-white/80 backdrop-blur-lg shadow-lg border border-white/50 focus:outline-none focus:ring-4 focus:ring-emerald-400/40 transition-all text-gray-700 placeholder-gray-400 text-lg"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-        />
-      </motion.div>
-
-      {/* Results list */}
-      <motion.div
-        className="flex flex-col flex-1 overflow-y-auto mt-8 px-6 pb-6 space-y-5 z-10"
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 0.6 }}
-      >
-        {/* No users found */}
-        {users.length === 0 && text.trim() !== "" && (
-          <motion.div
-            className="text-center mt-16"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-          >
-            <p className="text-gray-500 text-lg mb-2">No users found 😢</p>
-            <motion.div
-              className="mx-auto w-40 h-1 bg-gradient-to-r from-emerald-400 via-teal-400 to-emerald-400"
-              animate={{ backgroundPositionX: ["0%", "100%"] }}
-              transition={{ repeat: Infinity, duration: 2.5, ease: "linear" }}
-              style={{ backgroundSize: "200%" }}
-            />
-          </motion.div>
-        )}
-
-        {/* Found users */}
-        {users.map((user, i) => (
-          <motion.div
-            key={user._id}
-            className="flex items-center gap-5 w-full max-w-3xl mx-auto bg-white/80 backdrop-blur-lg rounded-3xl p-5 shadow-lg hover:shadow-2xl hover:bg-white/90 transition-all cursor-pointer border border-emerald-100"
-            whileHover={{ scale: 1.03, rotate: 0.4 }}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.1 * i }}
-            onClick={() => handleUserClick(user)}
-          >
-            <img src={user.picture ? import.meta.env.VITE_BASE + user.picture : import.meta.env.VITE_DEFAULT_PIC} className="w-16 h-16 rounded-full"/>
-            <div className="flex flex-col">
-              <h2 className="font-semibold text-gray-800 text-xl">
-                {user.name} {user.surname}
-              </h2>
-              <h2 className="text-sm text-gray-500 font-light">
-                @{user.login}
-              </h2>
-              <p className="text-gray-500 text-sm mt-1">Tap to start chatting 💬</p>
+        <div className="mt-6">
+          {!text.trim() ? (
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex min-h-72 flex-col items-center justify-center rounded-[2rem] border border-[#edf1e9] bg-white/60 text-center">
+              <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#e5f1e6] text-[#32815d]"><Users size={24} /></span>
+              <h2 className="mt-4 font-semibold text-[#31584b]">Find someone to talk to</h2>
+              <p className="mt-1 text-sm text-[#819287]">Search by name or username.</p>
+            </motion.div>
+          ) : loading ? (
+            <div className="py-16 text-center text-sm font-semibold text-[#819287]">Searching...</div>
+          ) : users.length === 0 ? (
+            <div className="py-16 text-center">
+              <p className="font-semibold text-[#31584b]">No people found</p>
+              <p className="mt-1 text-sm text-[#819287]">Try another name or username.</p>
             </div>
-          </motion.div>
-        ))}
-      </motion.div>
-    </div>
+          ) : (
+            <div className="grid gap-3">
+              {users.map((user, index) => (
+                <motion.button
+                  key={user._id}
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: index * 0.05 }}
+                  whileHover={{ y: -2 }}
+                  type="button"
+                  onClick={() => navigate("/profile/search/account/" + user._id)}
+                  className="flex items-center gap-4 rounded-2xl border border-[#edf1e9] bg-white/85 p-4 text-left shadow-[0_12px_35px_-28px_rgba(24,68,48,0.4)] transition hover:border-[#cfe0d1]"
+                >
+                  <img src={user.picture ? import.meta.env.VITE_BASE + user.picture : import.meta.env.VITE_DEFAULT_PIC} alt="" className="h-14 w-14 rounded-full object-cover ring-4 ring-[#edf4ed]" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold text-[#244638]">{user.name} {user.surname}</p>
+                    <p className="mt-0.5 text-sm text-[#819287]">@{user.login}</p>
+                  </div>
+                  <span className="rounded-full bg-[#edf5ed] px-3 py-1.5 text-xs font-semibold text-[#397455]">View</span>
+                </motion.button>
+              ))}
+            </div>
+          )}
+        </div>
+      </motion.section>
+    </main>
   );
 }
